@@ -10,11 +10,12 @@ import (
 )
 
 const (
-	monitoringBasePath          = "v2/monitoring"
-	alertPolicyBasePath         = monitoringBasePath + "/alerts"
-	dropletMetricsBasePath      = monitoringBasePath + "/metrics/droplet"
-	loadBalancerMetricsBasePath = monitoringBasePath + "/metrics/load_balancer"
-	dbaasMysqlMetricsBasePath   = monitoringBasePath + "/metrics/database/mysql"
+	monitoringBasePath              = "v2/monitoring"
+	alertPolicyBasePath             = monitoringBasePath + "/alerts"
+	dropletMetricsBasePath          = monitoringBasePath + "/metrics/droplet"
+	loadBalancerMetricsBasePath     = monitoringBasePath + "/metrics/load_balancer"
+	dropletAutoscaleMetricsBasePath = monitoringBasePath + "/metrics/droplet_autoscale"
+	dbaasMysqlMetricsBasePath       = monitoringBasePath + "/metrics/database/mysql"
 
 	DropletCPUUtilizationPercent        = "v1/insights/droplet/cpu"
 	DropletMemoryUtilizationPercent     = "v1/insights/droplet/memory_utilization_percent"
@@ -112,6 +113,14 @@ type MonitoringService interface {
 	// DBaaS MySQL metrics (schema-level: db_id + service + schema)
 	GetDbaasMysqlSchemaThroughput(ctx context.Context, args *DbaasMysqlSchemaThroughputRequest) (*MetricsResponse, *Response, error)
 	GetDbaasMysqlSchemaLatency(ctx context.Context, args *DbaasMysqlSchemaLatencyRequest) (*MetricsResponse, *Response, error)
+
+	// Droplet Autoscale Pool metrics
+	GetDropletAutoscaleCurrentInstances(ctx context.Context, args *DropletAutoscaleMetricsRequest) (*MetricsResponse, *Response, error)
+	GetDropletAutoscaleTargetInstances(ctx context.Context, args *DropletAutoscaleMetricsRequest) (*MetricsResponse, *Response, error)
+	GetDropletAutoscaleCurrentCPUUtilization(ctx context.Context, args *DropletAutoscaleMetricsRequest) (*MetricsResponse, *Response, error)
+	GetDropletAutoscaleTargetCPUUtilization(ctx context.Context, args *DropletAutoscaleMetricsRequest) (*MetricsResponse, *Response, error)
+	GetDropletAutoscaleCurrentMemoryUtilization(ctx context.Context, args *DropletAutoscaleMetricsRequest) (*MetricsResponse, *Response, error)
+	GetDropletAutoscaleTargetMemoryUtilization(ctx context.Context, args *DropletAutoscaleMetricsRequest) (*MetricsResponse, *Response, error)
 }
 
 // MonitoringServiceOp handles communication with monitoring related methods of the
@@ -213,6 +222,14 @@ type LoadBalancerMetricsRequest struct {
 	LoadBalancerID string
 	Start          time.Time
 	End            time.Time
+}
+
+// DropletAutoscaleMetricsRequest holds the information needed to retrieve
+// metrics for a Droplet Autoscale Pool.
+type DropletAutoscaleMetricsRequest struct {
+	AutoscalePoolID string
+	Start           time.Time
+	End             time.Time
 }
 
 // DbaasMysqlMetricsRequest holds the information needed to retrieve DBaaS MySQL host-level metrics (db_id only).
@@ -788,4 +805,66 @@ func (s *MonitoringServiceOp) GetDbaasMysqlSchemaLatency(ctx context.Context, ar
 		"end":     fmt.Sprintf("%d", args.End.Unix()),
 	}
 	return s.getDbaasMysqlMetrics(ctx, "/schema_latency", params)
+}
+
+// GetDropletAutoscaleCurrentInstances retrieves the current number of
+// Droplets in a Droplet Autoscale Pool.
+func (s *MonitoringServiceOp) GetDropletAutoscaleCurrentInstances(ctx context.Context, args *DropletAutoscaleMetricsRequest) (*MetricsResponse, *Response, error) {
+	return s.getDropletAutoscaleMetrics(ctx, "/current_instances", args)
+}
+
+// GetDropletAutoscaleTargetInstances retrieves the target number of Droplets
+// in a Droplet Autoscale Pool.
+func (s *MonitoringServiceOp) GetDropletAutoscaleTargetInstances(ctx context.Context, args *DropletAutoscaleMetricsRequest) (*MetricsResponse, *Response, error) {
+	return s.getDropletAutoscaleMetrics(ctx, "/target_instances", args)
+}
+
+// GetDropletAutoscaleCurrentCPUUtilization retrieves the current average CPU
+// utilization of a Droplet Autoscale Pool.
+func (s *MonitoringServiceOp) GetDropletAutoscaleCurrentCPUUtilization(ctx context.Context, args *DropletAutoscaleMetricsRequest) (*MetricsResponse, *Response, error) {
+	return s.getDropletAutoscaleMetrics(ctx, "/current_cpu_utilization", args)
+}
+
+// GetDropletAutoscaleTargetCPUUtilization retrieves the target average CPU
+// utilization of a Droplet Autoscale Pool.
+func (s *MonitoringServiceOp) GetDropletAutoscaleTargetCPUUtilization(ctx context.Context, args *DropletAutoscaleMetricsRequest) (*MetricsResponse, *Response, error) {
+	return s.getDropletAutoscaleMetrics(ctx, "/target_cpu_utilization", args)
+}
+
+// GetDropletAutoscaleCurrentMemoryUtilization retrieves the current average
+// memory utilization of a Droplet Autoscale Pool.
+func (s *MonitoringServiceOp) GetDropletAutoscaleCurrentMemoryUtilization(ctx context.Context, args *DropletAutoscaleMetricsRequest) (*MetricsResponse, *Response, error) {
+	return s.getDropletAutoscaleMetrics(ctx, "/current_memory_utilization", args)
+}
+
+// GetDropletAutoscaleTargetMemoryUtilization retrieves the target average
+// memory utilization of a Droplet Autoscale Pool.
+func (s *MonitoringServiceOp) GetDropletAutoscaleTargetMemoryUtilization(ctx context.Context, args *DropletAutoscaleMetricsRequest) (*MetricsResponse, *Response, error) {
+	return s.getDropletAutoscaleMetrics(ctx, "/target_memory_utilization", args)
+}
+
+func (s *MonitoringServiceOp) getDropletAutoscaleMetrics(ctx context.Context, path string, args *DropletAutoscaleMetricsRequest) (*MetricsResponse, *Response, error) {
+	if args == nil {
+		return nil, nil, NewArgError("args", "cannot be nil")
+	}
+	if args.AutoscalePoolID == "" {
+		return nil, nil, NewArgError("AutoscalePoolID", "cannot be empty")
+	}
+
+	fullPath := dropletAutoscaleMetricsBasePath + path
+	req, err := s.client.NewRequest(ctx, http.MethodGet, fullPath, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	q := req.URL.Query()
+	q.Add("autoscale_pool_id", args.AutoscalePoolID)
+	q.Add("start", fmt.Sprintf("%d", args.Start.Unix()))
+	q.Add("end", fmt.Sprintf("%d", args.End.Unix()))
+	req.URL.RawQuery = q.Encode()
+
+	root := new(MetricsResponse)
+	resp, err := s.client.Do(ctx, req, root)
+
+	return root, resp, err
 }
