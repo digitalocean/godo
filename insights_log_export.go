@@ -317,6 +317,9 @@ type insightsLogExportTestConfigRequest struct {
 }
 
 // ListLogExportDestinations lists the team's log export destinations.
+//
+// Response.Meta is filled from the nested pagination object. Links are not
+// set; page by advancing while Pagination.Page < Pagination.Pages.
 func (s *InsightsServiceOp) ListLogExportDestinations(ctx context.Context, opt *InsightsLogExportDestinationListOptions) (*InsightsLogExportDestinationList, *Response, error) {
 	path, err := addOptions(insightsLogExportDestinationsPath, opt)
 	if err != nil {
@@ -435,6 +438,9 @@ func (s *InsightsServiceOp) TestLogExportDestinationConfig(ctx context.Context, 
 }
 
 // ListLogExportPolicies lists the team's log export policies.
+//
+// Response.Meta is filled from the nested pagination object. Links are not
+// set; page by advancing while Pagination.Page < Pagination.Pages.
 func (s *InsightsServiceOp) ListLogExportPolicies(ctx context.Context, opt *InsightsLogExportPolicyListOptions) (*InsightsLogExportPolicyList, *Response, error) {
 	path, err := addOptions(insightsLogExportPoliciesPath, opt)
 	if err != nil {
