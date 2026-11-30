@@ -104,11 +104,11 @@ func TestInsights_LogExportDestinations(t *testing.T) {
 			}
 			fmt.Fprintf(w, `{"destinations":[%s],"pagination":{"page":2,"pages":3,"per_page":25,"total":60}}`, mustJSON(destination))
 		})
-		got, _, err := client.Insights.ListLogExportDestinations(ctx, &InsightsLogExportDestinationListOptions{
+		got, resp, err := client.Insights.ListLogExportDestinations(ctx, &InsightsLogExportDestinationListOptions{
 			Page:          2,
 			PerPage:       25,
 			Sort:          InsightsLogExportDestinationSortName,
-			SortDirection: "desc",
+			SortDirection: InsightsLogExportSortDescending,
 			Name:          "graf",
 			Enabled:       Bool(false),
 		})
@@ -121,6 +121,9 @@ func TestInsights_LogExportDestinations(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("got %+v, want %+v", got, want)
+		}
+		if resp.Meta == nil || resp.Meta.Total != 60 || resp.Meta.Page != 2 || resp.Meta.Pages != 3 {
+			t.Errorf("Meta = %+v, want Total=60 Page=2 Pages=3", resp.Meta)
 		}
 	})
 
@@ -206,6 +209,91 @@ func TestInsights_LogExportDestinations(t *testing.T) {
 		}
 	})
 
+	t.Run("update encodes enabled false and empty non-nil headers", func(t *testing.T) {
+		setup()
+		defer teardown()
+		mux.HandleFunc("/v2/insights/log-export/destinations/11111111-1111-1111-1111-111111111111", func(w http.ResponseWriter, r *http.Request) {
+			body := decodeLogExportBody(t, r)
+			want := map[string]any{
+				"enabled": false,
+				"headers": []any{},
+			}
+			if !reflect.DeepEqual(body, want) {
+				t.Errorf("body = %#v, want %#v", body, want)
+			}
+			fmt.Fprintf(w, `{"destination":%s}`, mustJSON(destination))
+		})
+		if _, _, err := client.Insights.UpdateLogExportDestination(ctx, destination.UUID, &InsightsLogExportDestinationUpdateRequest{
+			Enabled: Bool(false),
+			Headers: []InsightsLogExportHeader{},
+		}); err != nil {
+			t.Fatalf("UpdateLogExportDestination: %v", err)
+		}
+	})
+
+	t.Run("update demotes a secret by sending secret false with a value", func(t *testing.T) {
+		setup()
+		defer teardown()
+		mux.HandleFunc("/v2/insights/log-export/destinations/11111111-1111-1111-1111-111111111111", func(w http.ResponseWriter, r *http.Request) {
+			body := decodeLogExportBody(t, r)
+			want := map[string]any{
+				"headers": []any{
+					map[string]any{"name": "Authorization", "value": "Bearer plaintext"},
+				},
+			}
+			if !reflect.DeepEqual(body, want) {
+				t.Errorf("body = %#v, want %#v", body, want)
+			}
+			fmt.Fprintf(w, `{"destination":%s}`, mustJSON(destination))
+		})
+		if _, _, err := client.Insights.UpdateLogExportDestination(ctx, destination.UUID, &InsightsLogExportDestinationUpdateRequest{
+			Headers: []InsightsLogExportHeader{{Name: "Authorization", Value: "Bearer plaintext"}},
+		}); err != nil {
+			t.Fatalf("UpdateLogExportDestination: %v", err)
+		}
+	})
+
+	t.Run("WritableHeaders round-trips a get into a keep-secrets update", func(t *testing.T) {
+		setup()
+		defer teardown()
+		mux.HandleFunc("/v2/insights/log-export/destinations/11111111-1111-1111-1111-111111111111", func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method {
+			case http.MethodGet:
+				fmt.Fprint(w, `{"destination":{
+					"uuid":"11111111-1111-1111-1111-111111111111","name":"Grafana Cloud",
+					"endpoint":"https://otlp.example.com/otlp","enabled":true,
+					"headers":[
+						{"name":"X-Scope-OrgID","value":"tenant-1"},
+						{"name":"Authorization","secret":true,"secret_configured":true}
+					],
+					"created_at":"2026-11-01T09:00:00Z","updated_at":"2026-11-01T09:00:00Z"}}`)
+			case http.MethodPut:
+				body := decodeLogExportBody(t, r)
+				want := map[string]any{
+					"headers": []any{
+						map[string]any{"name": "X-Scope-OrgID", "value": "tenant-1"},
+						map[string]any{"name": "Authorization", "secret": true},
+					},
+				}
+				if !reflect.DeepEqual(body, want) {
+					t.Errorf("body = %#v, want %#v", body, want)
+				}
+				fmt.Fprintf(w, `{"destination":%s}`, mustJSON(destination))
+			default:
+				t.Errorf("unexpected method %s", r.Method)
+			}
+		})
+		got, _, err := client.Insights.GetLogExportDestination(ctx, destination.UUID)
+		if err != nil {
+			t.Fatalf("GetLogExportDestination: %v", err)
+		}
+		if _, _, err := client.Insights.UpdateLogExportDestination(ctx, got.UUID, &InsightsLogExportDestinationUpdateRequest{
+			Headers: got.WritableHeaders(),
+		}); err != nil {
+			t.Fatalf("UpdateLogExportDestination: %v", err)
+		}
+	})
+
 	t.Run("update always encodes headers so a nil list is an explicit clear", func(t *testing.T) {
 		setup()
 		defer teardown()
@@ -256,7 +344,8 @@ func TestInsights_LogExportTestDestination(t *testing.T) {
 		defer teardown()
 		mux.HandleFunc("/v2/insights/log-export/destinations/11111111-1111-1111-1111-111111111111/test", func(w http.ResponseWriter, r *http.Request) {
 			testMethod(t, r, http.MethodPost)
-			fmt.Fprint(w, `{"success":false,"error":{"code":"ERROR_CODE_TIMEOUT","message":"timed out"}}`)
+			// Gateway EmitDefaults-off: success:false is omitted.
+			fmt.Fprint(w, `{"error":{"code":"ERROR_CODE_TIMEOUT","http_status":504,"message":"timed out"}}`)
 		})
 		got, _, err := client.Insights.TestLogExportDestination(ctx, "11111111-1111-1111-1111-111111111111")
 		if err != nil {
@@ -264,7 +353,11 @@ func TestInsights_LogExportTestDestination(t *testing.T) {
 		}
 		want := &InsightsLogExportTestResult{
 			Success: false,
-			Error:   &InsightsLogExportDeliveryError{Code: InsightsLogExportErrorCodeTimeout, Message: "timed out"},
+			Error: &InsightsLogExportDeliveryError{
+				Code:       InsightsLogExportErrorCodeTimeout,
+				HTTPStatus: 504,
+				Message:    "timed out",
+			},
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("got %+v, want %+v", got, want)
@@ -298,6 +391,32 @@ func TestInsights_LogExportTestDestination(t *testing.T) {
 			t.Fatalf("TestLogExportDestinationConfig: %v", err)
 		}
 		if !got.Success || got.Error != nil {
+			t.Errorf("got %+v, want success", got)
+		}
+	})
+
+	t.Run("unsaved config omits nil enabled and includes name", func(t *testing.T) {
+		setup()
+		defer teardown()
+		mux.HandleFunc("/v2/insights/log-export/destinations/test", func(w http.ResponseWriter, r *http.Request) {
+			body := decodeLogExportBody(t, r)
+			cfg, _ := body["destination_config"].(map[string]any)
+			if cfg["name"] != "probe" {
+				t.Errorf("name = %v", cfg["name"])
+			}
+			if _, ok := cfg["enabled"]; ok {
+				t.Errorf("enabled present in %v, want omitted", cfg)
+			}
+			fmt.Fprint(w, `{"success":true}`)
+		})
+		got, _, err := client.Insights.TestLogExportDestinationConfig(ctx, &InsightsLogExportDestinationConfig{
+			Name:     "probe",
+			Endpoint: "https://otlp.example.com/otlp",
+		})
+		if err != nil {
+			t.Fatalf("TestLogExportDestinationConfig: %v", err)
+		}
+		if !got.Success {
 			t.Errorf("got %+v, want success", got)
 		}
 	})
@@ -358,11 +477,11 @@ func TestInsights_LogExportPolicies(t *testing.T) {
 			}
 			fmt.Fprintf(w, `{"policies":[%s],"pagination":{"page":1,"pages":1,"per_page":10,"total":1}}`, mustJSON(policy))
 		})
-		got, _, err := client.Insights.ListLogExportPolicies(ctx, &InsightsLogExportPolicyListOptions{
+		got, resp, err := client.Insights.ListLogExportPolicies(ctx, &InsightsLogExportPolicyListOptions{
 			Page:            1,
 			PerPage:         10,
 			Sort:            InsightsLogExportPolicySortRegion,
-			SortDirection:   "asc",
+			SortDirection:   InsightsLogExportSortAscending,
 			Name:            "droplets",
 			DestinationUUID: "11111111-1111-1111-1111-111111111111",
 			Region:          "nyc3",
@@ -377,6 +496,9 @@ func TestInsights_LogExportPolicies(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("got %+v, want %+v", got, want)
+		}
+		if resp.Meta == nil || resp.Meta.Total != 1 || resp.Meta.Page != 1 || resp.Meta.Pages != 1 {
+			t.Errorf("Meta = %+v, want Total=1 Page=1 Pages=1", resp.Meta)
 		}
 	})
 
@@ -472,15 +594,47 @@ func TestInsights_LogExportForbidden(t *testing.T) {
 	setup()
 	defer teardown()
 
-	const forbidden = `{"id":"forbidden","message":"You are not authorized to perform this operation: missing insights:read"}`
-	handler := func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusForbidden)
-		fmt.Fprint(w, forbidden)
-	}
-	mux.HandleFunc("/v2/insights/log-export/destinations", handler)
-	mux.HandleFunc("/v2/insights/log-export/policies", handler)
+	const destUUID = "11111111-1111-1111-1111-111111111111"
+	const policyUUID = "22222222-2222-2222-2222-222222222222"
 
-	check := func(name string, resp *Response, err error) {
+	mux.HandleFunc("/v2/insights/log-export/destinations", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		switch r.Method {
+		case http.MethodGet:
+			fmt.Fprint(w, `{"id":"forbidden","message":"missing insights:read"}`)
+		case http.MethodPost:
+			fmt.Fprint(w, `{"id":"forbidden","message":"missing insights:create"}`)
+		}
+	})
+	mux.HandleFunc("/v2/insights/log-export/destinations/"+destUUID, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		switch r.Method {
+		case http.MethodGet:
+			fmt.Fprint(w, `{"id":"forbidden","message":"missing insights:read"}`)
+		case http.MethodPut:
+			fmt.Fprint(w, `{"id":"forbidden","message":"missing insights:update"}`)
+		case http.MethodDelete:
+			fmt.Fprint(w, `{"id":"forbidden","message":"missing insights:delete"}`)
+		}
+	})
+	mux.HandleFunc("/v2/insights/log-export/destinations/"+destUUID+"/test", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"id":"forbidden","message":"missing insights:update"}`)
+	})
+	mux.HandleFunc("/v2/insights/log-export/destinations/test", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"id":"forbidden","message":"missing insights:update"}`)
+	})
+	mux.HandleFunc("/v2/insights/log-export/policies", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"id":"forbidden","message":"missing insights:read"}`)
+	})
+	mux.HandleFunc("/v2/insights/log-export/policies/"+policyUUID, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"id":"forbidden","message":"missing insights:delete"}`)
+	})
+
+	check := func(name, wantPerm string, resp *Response, err error) {
 		t.Helper()
 		if err == nil {
 			t.Fatalf("%s: expected an error", name)
@@ -489,8 +643,8 @@ func TestInsights_LogExportForbidden(t *testing.T) {
 		if !errors.As(err, &errResp) {
 			t.Fatalf("%s: error = %T %v, want *ErrorResponse", name, err, err)
 		}
-		if errResp.Response.StatusCode != http.StatusForbidden || !strings.Contains(errResp.Message, "insights:read") {
-			t.Errorf("%s: error = %+v, want 403 naming the missing permission", name, errResp)
+		if errResp.Response.StatusCode != http.StatusForbidden || !strings.Contains(errResp.Message, wantPerm) {
+			t.Errorf("%s: error = %+v, want 403 naming %s", name, errResp, wantPerm)
 		}
 		if resp == nil || resp.StatusCode != http.StatusForbidden {
 			t.Errorf("%s: resp = %+v, want status 403", name, resp)
@@ -501,14 +655,32 @@ func TestInsights_LogExportForbidden(t *testing.T) {
 	if dests != nil {
 		t.Errorf("destinations = %+v, want nil", dests)
 	}
-	check("ListLogExportDestinations", resp, err)
+	check("ListLogExportDestinations", "insights:read", resp, err)
 
 	_, resp, err = client.Insights.CreateLogExportDestination(ctx, &InsightsLogExportDestinationCreateRequest{Name: "n", Endpoint: "https://otlp.example.com"})
-	check("CreateLogExportDestination", resp, err)
+	check("CreateLogExportDestination", "insights:create", resp, err)
+
+	_, resp, err = client.Insights.GetLogExportDestination(ctx, destUUID)
+	check("GetLogExportDestination", "insights:read", resp, err)
+
+	_, resp, err = client.Insights.UpdateLogExportDestination(ctx, destUUID, &InsightsLogExportDestinationUpdateRequest{})
+	check("UpdateLogExportDestination", "insights:update", resp, err)
+
+	resp, err = client.Insights.DeleteLogExportDestination(ctx, destUUID)
+	check("DeleteLogExportDestination", "insights:delete", resp, err)
+
+	_, resp, err = client.Insights.TestLogExportDestination(ctx, destUUID)
+	check("TestLogExportDestination", "insights:update", resp, err)
+
+	_, resp, err = client.Insights.TestLogExportDestinationConfig(ctx, &InsightsLogExportDestinationConfig{Endpoint: "https://otlp.example.com"})
+	check("TestLogExportDestinationConfig", "insights:update", resp, err)
 
 	policies, resp, err := client.Insights.ListLogExportPolicies(ctx, nil)
 	if policies != nil {
 		t.Errorf("policies = %+v, want nil", policies)
 	}
-	check("ListLogExportPolicies", resp, err)
+	check("ListLogExportPolicies", "insights:read", resp, err)
+
+	resp, err = client.Insights.DeleteLogExportPolicy(ctx, policyUUID)
+	check("DeleteLogExportPolicy", "insights:delete", resp, err)
 }

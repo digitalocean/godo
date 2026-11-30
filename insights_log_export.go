@@ -61,6 +61,12 @@ const (
 	InsightsLogExportPolicySortUpdatedAt = "updated_at"
 )
 
+// Insights log export list sort directions.
+const (
+	InsightsLogExportSortAscending  = "asc"
+	InsightsLogExportSortDescending = "desc"
+)
+
 // InsightsLogExportHeader is a header written with a create, update, or test
 // request. Names and values must not contain CR or LF, and names are unique
 // within a request, compared case-insensitively.
@@ -83,12 +89,33 @@ type InsightsLogExportHeader struct {
 
 // InsightsLogExportDestinationHeader is a stored header as returned on a
 // destination. Value is empty when Secret is true; SecretConfigured then
-// reports whether a secret is stored.
+// reports whether a secret is stored. The gateway may omit false booleans;
+// treat a missing value as false.
 type InsightsLogExportDestinationHeader struct {
 	Name             string `json:"name"`
 	Value            string `json:"value,omitempty"`
 	Secret           bool   `json:"secret"`
 	SecretConfigured bool   `json:"secret_configured"`
+}
+
+// WritableHeaders converts the destination's read headers into write headers
+// suitable for InsightsLogExportDestinationUpdateRequest. Secret values are
+// omitted so an update keeps the stored credential; non-secret values are
+// copied. Never pass a nil Headers on update unless you intend to clear every
+// header.
+func (d *InsightsLogExportDestination) WritableHeaders() []InsightsLogExportHeader {
+	if d == nil || len(d.Headers) == 0 {
+		return []InsightsLogExportHeader{}
+	}
+	out := make([]InsightsLogExportHeader, 0, len(d.Headers))
+	for _, h := range d.Headers {
+		wh := InsightsLogExportHeader{Name: h.Name, Secret: h.Secret}
+		if !h.Secret {
+			wh.Value = h.Value
+		}
+		out = append(out, wh)
+	}
+	return out
 }
 
 // InsightsLogExportDeliveryError describes why a delivery or test failed.
@@ -147,9 +174,11 @@ type InsightsLogExportDestinationCreateRequest struct {
 // InsightsLogExportDestinationUpdateRequest is the body for updating a log export destination.
 //
 // Nil Name, Endpoint, and Enabled keep their stored values. Headers always
-// replaces the stored list: a nil or empty Headers clears every header. To
-// keep headers, send them all again; for a secret, leave Value empty to keep
-// the stored credential. Headers is always encoded, a nil slice as null.
+// replaces the stored list and is always encoded (a nil slice as null). Never
+// leave Headers nil unless you intend to wipe every header, including secrets
+// that cannot be recovered from a later read. To keep headers after a Get, use
+// InsightsLogExportDestination.WritableHeaders. For a secret you intend to
+// keep, leave Value empty.
 type InsightsLogExportDestinationUpdateRequest struct {
 	Name     *string                   `json:"name,omitempty"`
 	Endpoint *string                   `json:"endpoint,omitempty"`
@@ -168,8 +197,13 @@ type InsightsLogExportDestinationConfig struct {
 }
 
 // InsightsLogExportTestResult is the result of sending a test payload to a destination.
+//
+// A failed delivery returns HTTP 200 with Err nil. Check Success (absent in
+// JSON means false) and Error. The endpoint is rate limited per team and may
+// return 429.
 type InsightsLogExportTestResult struct {
 	// Success reports whether the destination accepted the test payload.
+	// The gateway may omit false; treat a missing value as false.
 	Success bool `json:"success"`
 	// Error is set only when Success is false.
 	Error *InsightsLogExportDeliveryError `json:"error,omitempty"`
@@ -197,7 +231,7 @@ type InsightsLogExportDestinationListOptions struct {
 	PerPage int `url:"pagination.per_page,omitempty"`
 	// Sort is one of the InsightsLogExportDestinationSort* constants.
 	Sort string `url:"pagination.sort,omitempty"`
-	// SortDirection is "asc" or "desc".
+	// SortDirection is InsightsLogExportSortAscending or InsightsLogExportSortDescending.
 	SortDirection string `url:"pagination.sort_direction,omitempty"`
 	// Name matches destinations whose name contains this value.
 	Name string `url:"name,omitempty"`
@@ -258,7 +292,7 @@ type InsightsLogExportPolicyListOptions struct {
 	PerPage int `url:"pagination.per_page,omitempty"`
 	// Sort is one of the InsightsLogExportPolicySort* constants.
 	Sort string `url:"pagination.sort,omitempty"`
-	// SortDirection is "asc" or "desc".
+	// SortDirection is InsightsLogExportSortAscending or InsightsLogExportSortDescending.
 	SortDirection string `url:"pagination.sort_direction,omitempty"`
 	// Name matches policies whose name contains this value.
 	Name string `url:"name,omitempty"`
@@ -299,6 +333,7 @@ func (s *InsightsServiceOp) ListLogExportDestinations(ctx context.Context, opt *
 	if err != nil {
 		return nil, resp, err
 	}
+	setLogExportListMeta(resp, list.Pagination)
 	return list, resp, nil
 }
 
@@ -362,7 +397,9 @@ func (s *InsightsServiceOp) DeleteLogExportDestination(ctx context.Context, uuid
 
 // TestLogExportDestination sends one test payload to a saved destination using
 // its stored endpoint and headers, including secrets. It needs the
-// insights:update permission and never changes the destination's delivery status.
+// insights:update permission and never changes the destination's delivery
+// status. A failed delivery returns HTTP 200 with Err nil; check
+// InsightsLogExportTestResult.Success. The call is rate limited per team (429).
 func (s *InsightsServiceOp) TestLogExportDestination(ctx context.Context, uuid string) (*InsightsLogExportTestResult, *Response, error) {
 	req, err := s.client.NewRequest(ctx, http.MethodPost, insightsResourcePath(insightsLogExportDestinationsPath, uuid)+"/test", nil)
 	if err != nil {
@@ -381,7 +418,8 @@ func (s *InsightsServiceOp) TestLogExportDestination(ctx context.Context, uuid s
 // has not been created yet, using the endpoint and headers in config without
 // storing them. A successful test does not guarantee CreateLogExportDestination
 // will succeed: the name, the destination limit, and endpoint uniqueness are
-// not checked.
+// not checked. A failed delivery returns HTTP 200 with Err nil; check
+// InsightsLogExportTestResult.Success. The call is rate limited per team (429).
 func (s *InsightsServiceOp) TestLogExportDestinationConfig(ctx context.Context, config *InsightsLogExportDestinationConfig) (*InsightsLogExportTestResult, *Response, error) {
 	req, err := s.client.NewRequest(ctx, http.MethodPost, insightsLogExportTestPath, &insightsLogExportTestConfigRequest{DestinationConfig: config})
 	if err != nil {
@@ -413,6 +451,7 @@ func (s *InsightsServiceOp) ListLogExportPolicies(ctx context.Context, opt *Insi
 	if err != nil {
 		return nil, resp, err
 	}
+	setLogExportListMeta(resp, list.Pagination)
 	return list, resp, nil
 }
 
@@ -470,4 +509,14 @@ func (s *InsightsServiceOp) DeleteLogExportPolicy(ctx context.Context, uuid stri
 		return nil, err
 	}
 	return s.client.Do(ctx, req, nil)
+}
+
+// setLogExportListMeta copies nested pagination totals onto Response.Meta so
+// callers that only read Meta.Total still see the list size. Links are not set;
+// page through Pagination.Page < Pagination.Pages on the list result.
+func setLogExportListMeta(resp *Response, p *InsightsLogExportPagination) {
+	if resp == nil || p == nil {
+		return
+	}
+	resp.Meta = &Meta{Total: p.Total, Page: p.Page, Pages: p.Pages}
 }
