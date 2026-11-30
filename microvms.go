@@ -679,7 +679,7 @@ func (s *MicroVMsServiceOp) Update(ctx context.Context, id string, updateRequest
 		return nil, nil, NewArgError("updateRequest", "cannot be nil")
 	}
 
-	path := fmt.Sprintf("%s/%s", microVMBasePath, id)
+	path := fmt.Sprintf("%s/%s", microVMBasePath, url.PathEscape(id))
 
 	req, err := s.client.NewRequest(ctx, http.MethodPatch, path, updateRequest)
 	if err != nil {

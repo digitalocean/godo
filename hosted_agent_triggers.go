@@ -413,7 +413,7 @@ func (s *HostedAgentTriggersServiceOp) Run(ctx context.Context, triggerID string
 	if triggerID == "" {
 		return nil, nil, NewArgError("triggerID", "cannot be empty")
 	}
-	path := fmt.Sprintf(hostedAgentTriggerExecutionsPath, triggerID)
+	path := fmt.Sprintf(hostedAgentTriggerExecutionsPath, url.PathEscape(triggerID))
 	req, err := s.client.NewRequest(ctx, http.MethodPost, path, nil)
 	if err != nil {
 		return nil, nil, err

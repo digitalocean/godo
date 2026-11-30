@@ -1409,7 +1409,7 @@ func (s *HostedAgentsServiceOp) UpdateSessionConfig(ctx context.Context, session
 	if update == nil || update.ManifestYAML == "" {
 		return nil, nil, errors.New("hosted agents: manifest yaml is required")
 	}
-	path := fmt.Sprintf(hostedAgentSessionByIDPath, sessionID)
+	path := fmt.Sprintf(hostedAgentSessionByIDPath, url.PathEscape(sessionID))
 	req, err := s.client.NewRequest(ctx, http.MethodPatch, path, update)
 	if err != nil {
 		return nil, nil, err
