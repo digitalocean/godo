@@ -182,13 +182,21 @@ func TestMicroVMs_ListFiltered(t *testing.T) {
 		if got, want := q.Get("tag_name"), "prod"; got != want {
 			t.Errorf("tag_name query = %q, expected %q", got, want)
 		}
+		if got, want := q.Get("fork_id"), "fork-1"; got != want {
+			t.Errorf("fork_id query = %q, expected %q", got, want)
+		}
+		if got, want := q.Get("forked_from"), "aaa-111"; got != want {
+			t.Errorf("forked_from query = %q, expected %q", got, want)
+		}
 		fmt.Fprint(w, `{"microvms": [{"id": "aaa-111"}]}`)
 	})
 
 	microVMs, _, err := client.MicroVMs.ListFiltered(ctx, &ListMicroVMsOptions{
-		Region:  "nyc1",
-		Name:    "agent-sandbox-1",
-		TagName: "prod",
+		Region:     "nyc1",
+		Name:       "agent-sandbox-1",
+		TagName:    "prod",
+		ForkID:     "fork-1",
+		ForkedFrom: "aaa-111",
 	})
 	if err != nil {
 		t.Fatalf("MicroVMs.ListFiltered returned error: %v", err)
@@ -409,6 +417,82 @@ func TestMicroVMs_Update(t *testing.T) {
 				t.Errorf("MicroVMs.Update returned %+v, expected %+v", microVM, want)
 			}
 		})
+	}
+}
+
+func TestMicroVMs_Fork(t *testing.T) {
+	tests := []struct {
+		name     string
+		request  *MicroVMForkRequest
+		wantBody map[string]interface{}
+	}{
+		{
+			name:    "all fields",
+			request: &MicroVMForkRequest{Count: 2, Name: "eval-worker", Tags: []string{"run-42"}},
+			wantBody: map[string]interface{}{
+				"count": float64(2),
+				"name":  "eval-worker",
+				"tags":  []interface{}{"run-42"},
+			},
+		},
+		{
+			name:     "nil request makes one copy",
+			request:  nil,
+			wantBody: map[string]interface{}{},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setup()
+			defer teardown()
+
+			mux.HandleFunc("/v2/microvms/aaa-111/fork", func(w http.ResponseWriter, r *http.Request) {
+				testMethod(t, r, http.MethodPost)
+
+				var got map[string]interface{}
+				if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+					t.Fatalf("decode request body: %v", err)
+				}
+				if !reflect.DeepEqual(got, tc.wantBody) {
+					t.Errorf("Fork body\n got=%#v\nwant=%#v", got, tc.wantBody)
+				}
+
+				w.WriteHeader(http.StatusCreated)
+				fmt.Fprint(w, `{
+					"microvms": [
+						{"id": "bbb-1", "name": "eval-worker-1", "state": "creating", "source": {"checkpoint_id": "cp-1"}, "fork_id": "fork-1", "forked_from": "aaa-111"},
+						{"id": "bbb-2", "name": "eval-worker-2", "state": "creating", "source": {"checkpoint_id": "cp-1"}, "fork_id": "fork-1", "forked_from": "aaa-111"}
+					],
+					"fork_id": "fork-1",
+					"checkpoint_id": "cp-1"
+				}`)
+			})
+
+			fork, _, err := client.MicroVMs.Fork(ctx, "aaa-111", tc.request)
+			if err != nil {
+				t.Fatalf("MicroVMs.Fork returned error: %v", err)
+			}
+
+			want := &MicroVMFork{
+				MicroVMs: []MicroVM{
+					{ID: "bbb-1", Name: "eval-worker-1", State: MicroVMStateCreating, Source: &MicroVMSource{CheckpointID: "cp-1"}, ForkID: "fork-1", ForkedFrom: "aaa-111"},
+					{ID: "bbb-2", Name: "eval-worker-2", State: MicroVMStateCreating, Source: &MicroVMSource{CheckpointID: "cp-1"}, ForkID: "fork-1", ForkedFrom: "aaa-111"},
+				},
+				ForkID:       "fork-1",
+				CheckpointID: "cp-1",
+			}
+			if !reflect.DeepEqual(fork, want) {
+				t.Errorf("MicroVMs.Fork returned %+v, expected %+v", fork, want)
+			}
+		})
+	}
+}
+
+func TestMicroVMs_Fork_EmptyID(t *testing.T) {
+	_, _, err := (&MicroVMsServiceOp{}).Fork(ctx, "", nil)
+	if _, ok := err.(*ArgError); !ok {
+		t.Errorf("expected *ArgError, got %T: %v", err, err)
 	}
 }
 
@@ -1314,6 +1398,47 @@ func TestMicroVMs_ConsoleURL_EmptyID(t *testing.T) {
 	}
 	if _, ok := err.(*ArgError); !ok {
 		t.Errorf("expected *ArgError, got %T: %v", err, err)
+	}
+}
+
+func TestMicroVMs_PortForwardURL(t *testing.T) {
+	setup()
+	defer teardown()
+
+	got, err := client.MicroVMs.PortForwardURL("aaa-111", 8080)
+	if err != nil {
+		t.Fatalf("PortForwardURL returned error: %v", err)
+	}
+	want := "ws://" + client.BaseURL.Host + "/v2/microvms/aaa-111/port_forward?port=8080"
+	if got != want {
+		t.Errorf("PortForwardURL = %q, expected %q", got, want)
+	}
+
+	got, err = NewClient(nil).MicroVMs.PortForwardURL("aaa-111", 80)
+	if err != nil {
+		t.Fatalf("PortForwardURL returned error: %v", err)
+	}
+	want = "wss://api.digitalocean.com/v2/microvms/aaa-111/port_forward?port=80"
+	if got != want {
+		t.Errorf("PortForwardURL = %q, expected %q", got, want)
+	}
+}
+
+func TestMicroVMs_PortForwardURL_InvalidArgs(t *testing.T) {
+	c := NewClient(nil)
+	for _, tc := range []struct {
+		id   string
+		port int
+	}{
+		{"aaa-111", 0},
+		{"aaa-111", 65536},
+		{"aaa-111", -1},
+		{"", 80},
+	} {
+		_, err := c.MicroVMs.PortForwardURL(tc.id, tc.port)
+		if _, ok := err.(*ArgError); !ok {
+			t.Errorf("PortForwardURL(%q, %d): expected *ArgError, got %T: %v", tc.id, tc.port, err, err)
+		}
 	}
 }
 
