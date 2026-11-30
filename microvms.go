@@ -751,7 +751,7 @@ func (s *MicroVMsServiceOp) Fork(ctx context.Context, id string, forkRequest *Mi
 		forkRequest = &MicroVMForkRequest{}
 	}
 
-	path := fmt.Sprintf("%s/%s/fork", microVMBasePath, id)
+	path := fmt.Sprintf("%s/%s/fork", microVMBasePath, url.PathEscape(id))
 
 	req, err := s.client.NewRequest(ctx, http.MethodPost, path, forkRequest)
 	if err != nil {
