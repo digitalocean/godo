@@ -18,6 +18,9 @@
 //	res, err := sb.Exec.RunShell(ctx, "cat /workspace/hello.txt", nil)
 //	fmt.Print(res.Stdout, res.ExitCode, res.OK)
 //
+//	// Interactive shell (local TTY ↔ guest PTY). See examples/sandbox/shell.
+//	err = sb.Shell(ctx, nil)
+//
 // A non-zero exit is not an error unless ExecOptions.Check is set: then Run and
 // RunShell return the result and a *CommandError. ExecOptions.Timeout sets the
 // timeout as a time.Duration. Go keeps sb.Exec.Run because Go cannot call a
