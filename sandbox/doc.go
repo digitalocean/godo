@@ -24,9 +24,12 @@
 // struct field.
 //
 // Client.CreateAgent creates an agent session instead of a bare sandbox and
-// returns an AgentSandbox: Exec, Files and Commands go to the sandbox API as
-// above, AgentSandbox.Agent is the harness API (Run, Send, Events and the
-// session calls), and Kill destroys the session.
+// returns an AgentSandbox. The sandbox API does not serve a session's sandbox,
+// so Exec runs through the harness (the same ExecResult, but no env, stdin or
+// streaming), Pause and Resume act on the session, and Commands, Files,
+// SandboxInfo, IsRunning and CreateSnapshot return an *UnsupportedError.
+// AgentSandbox.Agent is the harness API (Run, Send, Events and the session
+// calls), and Kill destroys the session.
 //
 //	box, err := c.CreateAgent(ctx, &sandbox.AgentParams{
 //		Agent: &sandbox.Agent{Harness: "opencode", Model: "anthropic-claude-sonnet-5.5"},

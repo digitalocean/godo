@@ -1,5 +1,5 @@
 // Command agent-sandbox creates an agent session, runs a command in its
-// sandbox through the harness API, and destroys the session.
+// sandbox through the harness session, and destroys the session.
 //
 //	DIGITALOCEAN_ACCESS_TOKEN=... go run ./examples/agent-sandbox
 //
@@ -41,12 +41,13 @@ func main() {
 	defer box.Kill(ctx)
 	fmt.Println("session", box.SessionID(), "sandbox", box.SandboxID(), box.Status())
 
-	// The harness API reaches the session's sandbox.
-	out, err := box.Agent.Exec(ctx, []string{"echo", "hello from the sandbox"}, nil)
+	// Exec runs through the harness session. Files, Commands and the other
+	// sandbox API calls are not supported on an agent sandbox.
+	res, err := box.Exec.RunShell(ctx, "echo hello from the sandbox", nil)
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Print(out.Stdout)
+	fmt.Print(res.Stdout)
 
 	if prompt := os.Getenv("RUN_PROMPT"); prompt != "" {
 		res, err := box.Agent.Run(ctx, prompt, &sandbox.AgentRunOptions{
