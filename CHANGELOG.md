@@ -1,5 +1,9 @@
 # Change Log
 
+## [1.249.0] - 2026-12-01
+
+- #1221 - @anup-deka - Fix path injection
+
 ## [1.248.0] - 2026-12-01
 
 - #1256 - @dmamidala-glitch - COBS-2050: add Insights log export client to godo
