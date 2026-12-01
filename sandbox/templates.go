@@ -183,8 +183,8 @@ func (t *Template) Build(ctx context.Context, buildID string) (*godo.SandboxTemp
 }
 
 // WaitUntilReady polls until the template is ready, so it can create sandboxes.
-// It fails, with the build's error when the API gives one, if the build failed,
-// and when the wait runs out. Timeout defaults to 10 minutes and PollInterval to
+// It fails with a *BuildError, carrying the build's error when the API gives
+// one, if the build failed, and when the wait runs out. Timeout defaults to 10 minutes and PollInterval to
 // 2 seconds; a shorter ctx deadline wins.
 func (t *Template) WaitUntilReady(ctx context.Context, opts *WaitOptions) error {
 	timeout, interval := 10*time.Minute, 2*time.Second
@@ -221,10 +221,10 @@ func (t *Template) WaitUntilReady(ctx context.Context, opts *WaitOptions) error 
 
 // buildFailure explains a failed template with the newest failed build's error.
 func (t *Template) buildFailure(ctx context.Context) error {
-	msg := fmt.Sprintf("sandbox: template %s failed to build", t.Info.ID)
+	failure := &BuildError{TemplateID: t.Info.ID}
 	page, err := t.Builds(0).NextItems(ctx)
 	if err != nil {
-		return errors.New(msg)
+		return failure
 	}
 	var newest *godo.SandboxTemplateBuild
 	for i := range page {
@@ -235,7 +235,7 @@ func (t *Template) buildFailure(ctx context.Context) error {
 		}
 	}
 	if newest != nil {
-		return fmt.Errorf("%s: %s", msg, newest.Error)
+		failure.Log = newest.Error
 	}
-	return errors.New(msg)
+	return failure
 }
