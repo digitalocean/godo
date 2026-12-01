@@ -1633,3 +1633,106 @@ func TestGetDbaasMysqlSchemaThroughput(t *testing.T) {
 	}
 	assert.Equal(t, testDbaasMysqlResponse, metricsResp)
 }
+
+func TestGetDropletAutoscaleMetrics(t *testing.T) {
+	setup()
+	defer teardown()
+
+	responseJSON := `
+	{
+	  "status": "success",
+	  "data": {
+		"resultType": "matrix",
+		"result": [
+		  {
+			"metric": {
+			  "autoscale_pool_id": "0d3db13e-a604-4944-9827-7ec2642d32ac"
+			},
+			"values": [
+			  [
+				1729453800,
+				"3"
+			  ],
+			  [
+				1729453920,
+				"4"
+			  ]
+			]
+		  }
+		]
+	  }
+	}`
+
+	expected := &MetricsResponse{
+		Status: "success",
+		Data: MetricsData{
+			ResultType: "matrix",
+			Result: []metrics.SampleStream{
+				{
+					Metric: metrics.Metric{
+						"autoscale_pool_id": "0d3db13e-a604-4944-9827-7ec2642d32ac",
+					},
+					Values: []metrics.SamplePair{
+						{
+							Timestamp: 1729453800000,
+							Value:     3,
+						},
+						{
+							Timestamp: 1729453920000,
+							Value:     4,
+						},
+					},
+				},
+			},
+		},
+	}
+
+	for _, tc := range []struct {
+		testFunc func(ctx context.Context, args *DropletAutoscaleMetricsRequest) (*MetricsResponse, *Response, error)
+		path     string
+	}{
+		{client.Monitoring.GetDropletAutoscaleCurrentInstances, "/current_instances"},
+		{client.Monitoring.GetDropletAutoscaleTargetInstances, "/target_instances"},
+		{client.Monitoring.GetDropletAutoscaleCurrentCPUUtilization, "/current_cpu_utilization"},
+		{client.Monitoring.GetDropletAutoscaleTargetCPUUtilization, "/target_cpu_utilization"},
+		{client.Monitoring.GetDropletAutoscaleCurrentMemoryUtilization, "/current_memory_utilization"},
+		{client.Monitoring.GetDropletAutoscaleTargetMemoryUtilization, "/target_memory_utilization"},
+	} {
+		now := time.Now()
+		metricReq := &DropletAutoscaleMetricsRequest{
+			AutoscalePoolID: "0d3db13e-a604-4944-9827-7ec2642d32ac",
+			Start:           now.Add(-300 * time.Second),
+			End:             now,
+		}
+
+		mux.HandleFunc("/v2/monitoring/metrics/droplet_autoscale"+tc.path, func(w http.ResponseWriter, r *http.Request) {
+			testMethod(t, r, http.MethodGet)
+			assert.Equal(t, metricReq.AutoscalePoolID, r.URL.Query().Get("autoscale_pool_id"))
+			assert.Equal(t, fmt.Sprintf("%d", metricReq.Start.Unix()), r.URL.Query().Get("start"))
+			assert.Equal(t, fmt.Sprintf("%d", metricReq.End.Unix()), r.URL.Query().Get("end"))
+
+			fmt.Fprint(w, responseJSON)
+		})
+
+		metricsResp, _, err := tc.testFunc(ctx, metricReq)
+		if err != nil {
+			t.Errorf("Monitoring.%v returned error: %v", tc.path, err)
+		}
+
+		assert.Equal(t, expected, metricsResp)
+	}
+}
+
+func TestGetDropletAutoscaleMetrics_InvalidArgs(t *testing.T) {
+	setup()
+	defer teardown()
+
+	_, _, err := client.Monitoring.GetDropletAutoscaleCurrentInstances(ctx, nil)
+	assert.Error(t, err)
+
+	_, _, err = client.Monitoring.GetDropletAutoscaleCurrentInstances(ctx, &DropletAutoscaleMetricsRequest{
+		Start: time.Now().Add(-300 * time.Second),
+		End:   time.Now(),
+	})
+	assert.Error(t, err)
+}
