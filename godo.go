@@ -763,6 +763,12 @@ func CheckResponse(r *http.Response) error {
 		errorResponse.RequestID = r.Header.Get(headerRequestID)
 	}
 
+	if r.StatusCode == http.StatusNotFound && r.Request != nil && strings.HasPrefix(r.Request.URL.Path, "/v2/sandboxes/") &&
+		strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(errorResponse.Message), "."), "sandbox not found") {
+		// The API answers this for an agent session's sandbox ID too.
+		errorResponse.Message = "sandbox not found. If this is an agent sandbox (created with an agent), the sandbox API does not serve it yet: use box.Agent.Exec instead."
+	}
+
 	attempts, strconvErr := strconv.Atoi(r.Header.Get(internalHeaderRetryAttempts))
 	if strconvErr == nil {
 		errorResponse.Attempts = attempts
