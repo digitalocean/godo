@@ -18,6 +18,13 @@
 //	res, err := sb.Exec.RunShell(ctx, "cat /workspace/hello.txt", nil)
 //	fmt.Print(res.Stdout, res.ExitCode, res.OK)
 //
+//	// Persistent Python snippets (MVP). State lasts only while the client keeps
+//	// the exec stream open — see CodeInterpreter docs and examples/sandbox/run_code.
+//	ci := sb.CodeInterpreter()
+//	defer ci.Close()
+//	_, _ = ci.Run(ctx, "x = 5")
+//	out, _ := ci.Run(ctx, "print(x * 2)") // "10\n"
+//
 // A non-zero exit is not an error unless ExecOptions.Check is set: then Run and
 // RunShell return the result and a *CommandError. ExecOptions.Timeout sets the
 // timeout as a time.Duration. Go keeps sb.Exec.Run because Go cannot call a

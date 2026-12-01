@@ -320,6 +320,17 @@ Set `Check: true` to get a `*sandbox.CommandError` (use `errors.As`) when the pr
 
 A failing executable is not an error without `Check`: it is an `ExecResult` with its exit code (127 for a missing one). A stream that ends before the process exits is an error. The `ctx` passed to `Start` governs the stream for the whole session. Templates built before interactive exec reject `PTY` and kept-open stdin with a 400 (`sandbox.IsInvalidRequest`). The raw calls are `client.Sandboxes.StartExec`, `WriteExecStdin` and `ResizeExec`.
 
+Run Python snippets with persistent interpreter state via `sb.CodeInterpreter()` (MVP for MSANDBOX-775). Globals survive across `Run` calls only while this client keeps the exec stream open; `Close`, disconnect, pause/delete, or the data-plane stream timeout drop state.
+
+```go
+ci := sb.CodeInterpreter()
+defer ci.Close()
+_, err = ci.Run(ctx, "x = 5")
+res, err = ci.Run(ctx, "print(x * 2)") // Stdout is "10\n"
+```
+
+See `examples/sandbox/run_code`.
+
 The raw calls are `client.Sandboxes.StartCommand`, `ListCommands`, `StreamCommand`, `SignalCommand` and `WriteCommandStdin`. Output can only be read while a command runs: a command that exits before the stream attaches fails with a 404 (`sandbox.IsNotFound`).
 
 ## Examples
