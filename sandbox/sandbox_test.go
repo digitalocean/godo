@@ -266,6 +266,7 @@ func TestWaitUntilRunningFailsWhenPausedOrTimesOut(t *testing.T) {
 
 func TestNewClientTokenAndURLFromEnvironment(t *testing.T) {
 	t.Setenv("DIGITALOCEAN_ACCESS_TOKEN", "")
+	t.Setenv("DIGITALOCEAN_TOKEN", "")
 	if _, err := sandbox.NewClient(nil); err != sandbox.ErrNoToken {
 		t.Errorf("err = %v, expected ErrNoToken", err)
 	}

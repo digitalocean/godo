@@ -25,10 +25,15 @@ type Sandbox struct {
 	// Exec runs processes in this sandbox and streams their output, stdin and
 	// terminal.
 	Exec *Exec
+
+	// Agent is a stand-in: a bare sandbox has no agent, so every call on it
+	// fails with an *UnsupportedError and sends no request. Create the sandbox
+	// with Client.CreateAgent to get one.
+	Agent Harness
 }
 
 func newSandbox(c *Client, info godo.Sandbox) *Sandbox {
-	sb := &Sandbox{client: c, Info: info}
+	sb := &Sandbox{client: c, Info: info, Agent: noAgent{}}
 	sb.Commands = &Commands{client: c, sandboxID: info.ID}
 	sb.Files = &Files{client: c, sandboxID: info.ID}
 	sb.Exec = &Exec{client: c, sandboxID: info.ID}
@@ -87,6 +92,15 @@ func (s *Sandbox) Resume(ctx context.Context) error {
 // is already gone.
 func (s *Sandbox) Kill(ctx context.Context) (bool, error) {
 	return s.client.Kill(ctx, s.Info.ID)
+}
+
+// Delete is Kill with the spec's options. PurgeHistory is refused: a bare
+// sandbox keeps no platform records to purge.
+func (s *Sandbox) Delete(ctx context.Context, opts *DeleteOptions) (bool, error) {
+	if opts != nil && opts.PurgeHistory {
+		return false, unsupported("Delete: PurgeHistory is not supported: a bare sandbox has no platform records")
+	}
+	return s.Kill(ctx)
 }
 
 // WaitOptions are the options for WaitUntilRunning.

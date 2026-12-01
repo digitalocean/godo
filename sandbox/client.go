@@ -25,7 +25,8 @@ const (
 // Config configures a Client. The zero value reads everything from the
 // environment.
 type Config struct {
-	// Token is a DigitalOcean API token. Defaults to DIGITALOCEAN_ACCESS_TOKEN.
+	// Token is a DigitalOcean API token. Defaults to DIGITALOCEAN_ACCESS_TOKEN,
+	// then DIGITALOCEAN_TOKEN.
 	Token string
 	// APIURL is the API origin. Defaults to DIGITALOCEAN_API_URL, then
 	// https://api.digitalocean.com.
@@ -46,6 +47,9 @@ func NewClient(cfg *Config) (*Client, error) {
 	token := strings.TrimSpace(cfg.Token)
 	if token == "" {
 		token = strings.TrimSpace(os.Getenv("DIGITALOCEAN_ACCESS_TOKEN"))
+	}
+	if token == "" {
+		token = strings.TrimSpace(os.Getenv("DIGITALOCEAN_TOKEN"))
 	}
 	if token == "" {
 		return nil, ErrNoToken
@@ -77,6 +81,15 @@ type CreateParams struct {
 	AllowInternetAccess *bool
 	// EnvVars are environment variables for the sandbox. The values are secrets.
 	EnvVars map[string]string
+	// Image is what to boot from: Coding or Named. The same as Template, which
+	// it cannot be combined with.
+	Image *Image
+	// Egress is none, unrestricted or an empty host list: a bare sandbox has no
+	// host allowlist. It cannot be combined with AllowInternetAccess.
+	Egress Egress
+	// Secrets are credentials as environment variables, like EnvVars. A Secret
+	// bound to hosts is refused.
+	Secrets map[string]Secret
 }
 
 // Create creates a sandbox. It returns once the sandbox is running. A nil
@@ -86,6 +99,43 @@ func (c *Client) Create(ctx context.Context, params *CreateParams) (*Sandbox, er
 		params = &CreateParams{}
 	}
 	template, size := params.Template, params.Size
+	allowInternet, envVars := params.AllowInternetAccess, params.EnvVars
+	if params.Image != nil {
+		name, err := params.Image.resolve()
+		if err != nil {
+			return nil, err
+		}
+		if template != "" {
+			return nil, errors.New("sandbox: set Image or Template, not both")
+		}
+		template = name
+	}
+	if params.Egress.isSet() {
+		if allowInternet != nil {
+			return nil, errors.New("sandbox: set Egress or AllowInternetAccess, not both")
+		}
+		open, err := params.Egress.internetAccess()
+		if err != nil {
+			return nil, err
+		}
+		allowInternet = &open
+	}
+	if len(params.Secrets) > 0 {
+		plain, err := secretsToEnv(params.Secrets)
+		if err != nil {
+			return nil, err
+		}
+		envVars = make(map[string]string, len(params.EnvVars)+len(plain))
+		for k, v := range params.EnvVars {
+			envVars[k] = v
+		}
+		for k, v := range plain {
+			if _, dup := envVars[k]; dup {
+				return nil, fmt.Errorf("sandbox: %s is in both Secrets and EnvVars", k)
+			}
+			envVars[k] = v
+		}
+	}
 	if template == "" {
 		template = DefaultTemplate
 	}
@@ -98,8 +148,8 @@ func (c *Client) Create(ctx context.Context, params *CreateParams) (*Sandbox, er
 	info, _, err := c.API.Sandboxes.Create(ctx, &godo.SandboxCreateRequest{
 		Template:            template,
 		SizeSlug:            size,
-		AllowInternetAccess: params.AllowInternetAccess,
-		EnvVars:             params.EnvVars,
+		AllowInternetAccess: allowInternet,
+		EnvVars:             envVars,
 	})
 	if err != nil {
 		return nil, err
