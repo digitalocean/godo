@@ -290,3 +290,12 @@ func TestNewClientTokenAndURLFromEnvironment(t *testing.T) {
 		t.Errorf("Authorization = %q", auth)
 	}
 }
+
+func TestSandboxNotFoundPointsAgentSandboxesToAgentExec(t *testing.T) {
+	a, c := newAPI(t)
+	a.handlers["GET /v2/sandboxes/x"] = reply(404, `{"id":"not_found","message":"sandbox not found"}`)
+	_, err := c.Get(context.Background(), "x")
+	if err == nil || !sandbox.IsNotFound(err) || !strings.Contains(err.Error(), "box.Agent.Exec") {
+		t.Errorf("error = %v, want a not found error that names box.Agent.Exec", err)
+	}
+}
