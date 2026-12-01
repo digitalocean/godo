@@ -60,6 +60,10 @@ func (s *Snapshot) State() godo.SandboxSnapshotState { return s.Info.State }
 // paused. It returns as soon as the capture starts: call WaitUntilReady before
 // relying on the snapshot. A nil params uses the platform defaults.
 func (s *Sandbox) CreateSnapshot(ctx context.Context, params *SnapshotParams) (*Snapshot, error) {
+	return createSnapshot(ctx, s.client, s.Info.ID, params)
+}
+
+func createSnapshot(ctx context.Context, c *Client, sandboxID string, params *SnapshotParams) (*Snapshot, error) {
 	req := &godo.SandboxSnapshotCreateRequest{}
 	if params != nil {
 		if params.Name != "" && !snapshotNameRE.MatchString(params.Name) {
@@ -73,11 +77,11 @@ func (s *Sandbox) CreateSnapshot(ctx context.Context, params *SnapshotParams) (*
 		}
 		req.Name, req.TTL = params.Name, params.TTL
 	}
-	info, _, err := s.client.API.Sandboxes.CreateSnapshot(ctx, s.Info.ID, req)
+	info, _, err := c.API.Sandboxes.CreateSnapshot(ctx, sandboxID, req)
 	if err != nil {
 		return nil, err
 	}
-	return &Snapshot{client: s.client, Info: *info}, nil
+	return &Snapshot{client: c, Info: *info}, nil
 }
 
 // GetSnapshot fetches a snapshot by ID.

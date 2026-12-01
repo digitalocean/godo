@@ -23,6 +23,18 @@
 // timeout as a time.Duration. Go keeps sb.Exec.Run because Go cannot call a
 // struct field.
 //
+// Client.CreateAgent creates an agent session instead of a bare sandbox and
+// returns an AgentSandbox: Exec, Files and Commands go to the sandbox API as
+// above, AgentSandbox.Agent is the harness API (Run, Send, Events and the
+// session calls), and Kill destroys the session.
+//
+//	box, err := c.CreateAgent(ctx, &sandbox.AgentParams{
+//		Agent: &sandbox.Agent{Harness: "opencode", Model: "anthropic-claude-sonnet-5.5"},
+//	})
+//	if err != nil { ... }
+//	defer box.Kill(ctx)
+//	res, err := box.Agent.Run(ctx, "Fix the failing test", nil)
+//
 // Every call goes through godo's Sandboxes service, so auth, retries and
 // User-Agent match the rest of godo. Use that service
 // (godo.Client.Sandboxes) directly when you want the raw API.
