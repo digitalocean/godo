@@ -800,6 +800,13 @@ type HostedAgentManifestCreateOptions struct {
 	// immutable and shared through Agent Configs, while spending consent has to
 	// stay per-session. Omitted when false (the server default).
 	ResumeOnTopoff bool `url:"resume_on_topoff,omitempty"`
+	// Name is the session name, unique among the team's live sessions. Omitted
+	// when empty, which lets the server name the session.
+	Name string `url:"name,omitempty"`
+	// ManageModelAccessKey asks the API to mint the agent's DigitalOcean
+	// inference key, so the manifest needs none. The server skips it when the
+	// manifest brings its own HARNESS_INFERENCE_API_KEY. Omitted when false.
+	ManageModelAccessKey bool `url:"manage_model_access_key,omitempty"`
 }
 
 // HostedAgentSessionListOptions specifies optional list filters.
