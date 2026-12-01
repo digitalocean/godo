@@ -39,8 +39,7 @@ var _ Harness = (*AgentHandle)(nil)
 
 // AgentHandle is the harness API of one session, from AgentSandbox.Agent. It
 // talks to the agent and the session, never to the sandbox API. A call needs
-// the session to be ready; the sandbox calls on the AgentSandbox do not wait
-// for a run.
+// the session to be ready.
 type AgentHandle struct {
 	box *AgentSandbox
 
@@ -189,7 +188,7 @@ func (h *AgentHandle) Rollback(ctx context.Context, checkpointID string) error {
 	return nil
 }
 
-// Pause pauses the session. AgentSandbox.Pause pauses only the sandbox.
+// Pause pauses the session. AgentSandbox.Pause is the same call.
 func (h *AgentHandle) Pause(ctx context.Context) error {
 	if _, err := h.api().PauseSession(ctx, h.id()); err != nil {
 		return err
@@ -217,7 +216,6 @@ func (h *AgentHandle) Refresh(ctx context.Context) error {
 
 func (h *AgentHandle) setInfo(info godo.HostedAgentSession) {
 	h.box.Info = info
-	h.box.syncSandboxID()
 }
 
 // WaitUntilReady polls until the session is ready, which also gives it a
@@ -295,7 +293,7 @@ func (h *AgentHandle) UpdateConfig(ctx context.Context, manifestYAML string) (*g
 }
 
 // Exec runs a command in the session's sandbox through the harness API. For
-// the sandbox API use AgentSandbox.Exec.
+// a mapped *ExecResult use AgentSandbox.Exec.
 func (h *AgentHandle) Exec(ctx context.Context, argv []string, opts *godo.HostedAgentSandboxExecRequest) (*godo.HostedAgentSandboxExecResponse, error) {
 	if len(argv) == 0 {
 		return nil, errors.New("sandbox: argv must not be empty")

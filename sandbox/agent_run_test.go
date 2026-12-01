@@ -164,18 +164,14 @@ func TestHarnessCallsPassThrough(t *testing.T) {
 	}
 }
 
-func TestRollbackMovesTheSandboxCallsToTheNewSandbox(t *testing.T) {
+func TestRollbackMovesTheSessionToTheNewSandbox(t *testing.T) {
 	a, box := newAgent(t)
 	a.handlers["POST "+sessions+"/s-1/checkpoints/cp-1/rollback"] = reply(200, session("s-1", godo.HostedAgentSessionStatusReady, "sb-2"))
-	a.handlers["GET /v2/sandboxes/sb-2"] = reply(200, `{"sandbox":`+raw("sb-2", godo.SandboxStateRunning)+`}`)
 	if err := box.Agent.Rollback(context.Background(), "cp-1"); err != nil {
 		t.Fatal(err)
 	}
 	if box.SandboxID() != "sb-2" {
 		t.Errorf("sandbox id = %s", box.SandboxID())
-	}
-	if ok, err := box.IsRunning(context.Background()); err != nil || !ok {
-		t.Errorf("IsRunning = %v, %v", ok, err)
 	}
 }
 

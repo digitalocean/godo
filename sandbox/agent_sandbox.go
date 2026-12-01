@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"context"
-	"errors"
 
 	"github.com/digitalocean/godo"
 )
@@ -11,16 +10,17 @@ import (
 // with an agent in it. Get one from Client.CreateAgent, GetSession or
 // ListSessions.
 //
-// Two APIs, split by where you call from:
+// The sandbox API does not serve a session's sandbox, so an AgentSandbox runs
+// everything through the harness API:
 //
-//   - The sandbox calls (Exec, Files, Commands, Pause, Resume, IsRunning,
-//     SandboxInfo, CreateSnapshot) go to the sandbox API, keyed by the
-//     session's sandbox ID. They are the same code a bare Sandbox runs.
+//   - Exec runs a command in the session's sandbox (Agent.Exec, with an
+//     ExecResult back), and Pause and Resume pause and resume the session.
 //   - Agent is the harness API: the agent (Run, Send, Events) and every other
-//     session call (checkpoints, forks, config updates, pausing the session).
+//     session call (checkpoints, forks, config updates).
+//   - Commands, Files, SandboxInfo, IsRunning and CreateSnapshot are sandbox
+//     API calls. They return an *UnsupportedError and make no request.
 //
-// Kill and Delete are the exception: a session owns its sandbox, so they
-// destroy the session through the harness API.
+// Kill and Delete destroy the session, with its sandbox.
 type AgentSandbox struct {
 	client *Client
 
@@ -31,16 +31,8 @@ type AgentSandbox struct {
 	// Agent is the harness API for this session.
 	Agent *AgentHandle
 
-	// Commands starts, lists and streams the commands running in this
-	// sandbox. The sandbox API.
-	Commands *Commands
-
-	// Files reads, writes and lists the files in this sandbox. The sandbox API.
-	Files *Files
-
-	// Exec runs processes in this sandbox and streams their output, stdin and
-	// terminal. The sandbox API.
-	Exec *Exec
+	// Exec runs commands in this sandbox through the harness session.
+	Exec *AgentExec
 
 	// ownsConfig is set for a session created from a manifest: the API saved
 	// a config for it, which Kill deletes (and so revokes the managed key).
@@ -50,86 +42,55 @@ type AgentSandbox struct {
 func newAgentSandbox(c *Client, info godo.HostedAgentSession) *AgentSandbox {
 	box := &AgentSandbox{client: c, Info: info}
 	box.Agent = &AgentHandle{box: box}
-	box.Commands = &Commands{client: c}
-	box.Files = &Files{client: c}
-	box.Exec = &Exec{client: c}
-	box.syncSandboxID()
+	box.Exec = &AgentExec{box: box}
 	return box
-}
-
-// syncSandboxID points the sandbox calls at the session's current sandbox.
-// A rollback replaces the sandbox, so every Info update goes through here.
-func (b *AgentSandbox) syncSandboxID() {
-	id := b.Info.SandboxID
-	b.Commands.sandboxID, b.Files.sandboxID, b.Exec.sandboxID = id, id, id
 }
 
 // SessionID is the harness session ID.
 func (b *AgentSandbox) SessionID() string { return b.Info.SessionID }
 
-// SandboxID is the sandbox every sandbox call is made on. It is empty until
-// the session has a sandbox: call Agent.WaitUntilReady.
+// SandboxID is the ID of the session's sandbox. It is empty until the session
+// has one: call Agent.WaitUntilReady.
 func (b *AgentSandbox) SandboxID() string { return b.Info.SandboxID }
 
 // Status is the session status as last returned by the API.
 func (b *AgentSandbox) Status() godo.HostedAgentSessionStatus { return b.Info.Status }
 
-func (b *AgentSandbox) sandboxID() (string, error) {
-	if b.Info.SandboxID == "" {
-		return "", errors.New("sandbox: session " + b.Info.SessionID + " has no sandbox yet: call Agent.WaitUntilReady first")
+// refused is the error for a sandbox API member. name is the member, and use
+// the harness call to use instead, when there is one.
+func refused(name, use string) error {
+	if use != "" {
+		return unsupported(`an agent sandbox (kind "session") has no box.%s: use %s`, name, use)
 	}
-	return b.Info.SandboxID, nil
+	return unsupported(`an agent sandbox (kind "session") has no box.%s: it is not supported on an agent sandbox`, name)
 }
 
-// SandboxInfo reads the sandbox record. The sandbox API. For the session
-// record use Agent.Refresh.
+// Commands is not supported on an agent sandbox.
+func (b *AgentSandbox) Commands() error { return refused("Commands", "") }
+
+// Files is not supported on an agent sandbox.
+func (b *AgentSandbox) Files() error { return refused("Files", "") }
+
+// SandboxInfo is not supported on an agent sandbox. Use Agent.Refresh, then Info.
 func (b *AgentSandbox) SandboxInfo(ctx context.Context) (*godo.Sandbox, error) {
-	id, err := b.sandboxID()
-	if err != nil {
-		return nil, err
-	}
-	info, _, err := b.client.API.Sandboxes.Get(ctx, id)
-	return info, err
+	return nil, refused("SandboxInfo", "box.Agent.Refresh")
 }
 
-// IsRunning reports whether the sandbox is running right now. The sandbox API.
+// IsRunning is not supported on an agent sandbox. Use Agent.Refresh, then Status.
 func (b *AgentSandbox) IsRunning(ctx context.Context) (bool, error) {
-	info, err := b.SandboxInfo(ctx)
-	if err != nil {
-		return false, err
-	}
-	return info.State == godo.SandboxStateRunning, nil
+	return false, refused("IsRunning", "box.Agent.Refresh and box.Status")
 }
 
-// Pause pauses the sandbox. The sandbox API. Agent.Pause pauses the session.
-func (b *AgentSandbox) Pause(ctx context.Context) error {
-	id, err := b.sandboxID()
-	if err != nil {
-		return err
-	}
-	_, _, err = b.client.API.Sandboxes.Pause(ctx, id)
-	return err
-}
-
-// Resume resumes a paused sandbox. The sandbox API.
-func (b *AgentSandbox) Resume(ctx context.Context) error {
-	id, err := b.sandboxID()
-	if err != nil {
-		return err
-	}
-	_, _, err = b.client.API.Sandboxes.Resume(ctx, id)
-	return err
-}
-
-// CreateSnapshot starts a snapshot of the sandbox. The sandbox API. Call
-// WaitUntilReady on the result before relying on it.
+// CreateSnapshot is not supported on an agent sandbox.
 func (b *AgentSandbox) CreateSnapshot(ctx context.Context, params *SnapshotParams) (*Snapshot, error) {
-	id, err := b.sandboxID()
-	if err != nil {
-		return nil, err
-	}
-	return createSnapshot(ctx, b.client, id, params)
+	return nil, refused("CreateSnapshot", "")
 }
+
+// Pause pauses the session, as Agent.Pause does.
+func (b *AgentSandbox) Pause(ctx context.Context) error { return b.Agent.Pause(ctx) }
+
+// Resume resumes the session, as Agent.Resume does.
+func (b *AgentSandbox) Resume(ctx context.Context) error { return b.Agent.Resume(ctx) }
 
 // Kill deletes the agent sandbox for good. It is the one call that goes to
 // the harness API instead of the sandbox API: it destroys the session, which
