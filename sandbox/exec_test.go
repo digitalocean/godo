@@ -338,3 +338,12 @@ func TestExecTimeout(t *testing.T) {
 		t.Errorf("validation sent requests: %v", a.calls[before:])
 	}
 }
+
+func TestBareExecRefusesUser(t *testing.T) {
+	a, sb := sandboxWithCommands(t)
+	n := len(a.calls)
+	_, err := sb.Exec.Run(context.Background(), []string{"id"}, &sandbox.ExecOptions{User: "agent"})
+	if !sandbox.IsUnsupported(err) || len(a.calls) != n {
+		t.Errorf("err = %v, calls = %v", err, a.calls)
+	}
+}

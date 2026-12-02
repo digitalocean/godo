@@ -41,9 +41,11 @@ func main() {
 	defer box.Kill(ctx)
 	fmt.Println("session", box.SessionID(), "sandbox", box.SandboxID(), box.Status())
 
-	// Exec runs through the harness session. Files, Commands and the other
-	// sandbox API calls are not supported on an agent sandbox.
-	res, err := box.Exec.RunShell(ctx, "echo hello from the sandbox", nil)
+	// Exec runs through the harness session, as the user "agent" by default
+	// (ExecOptions.User = "root" runs it as root), so the agent can write what
+	// it creates. Files, Commands and the other sandbox API calls are not
+	// supported on an agent sandbox.
+	res, err := box.Exec.RunShell(ctx, "echo hello from $(whoami)", nil)
 	if err != nil {
 		log.Fatal(err)
 	}

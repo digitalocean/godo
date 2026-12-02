@@ -191,7 +191,7 @@ func TestExecRunsThroughTheHarnessAndReturnsAnExecResult(t *testing.T) {
 	}
 	body := a.bodies[len(a.bodies)-1]
 	argv := body["argv"].([]any)
-	if len(argv) != 3 || argv[0] != "bash" || argv[1] != "-lc" || body["workdir"] != "/w" || body["timeout_seconds"] != float64(2) {
+	if len(argv) != 7 || argv[0] != "runuser" || argv[1] != "-u" || argv[2] != "agent" || argv[3] != "--" || argv[4] != "bash" || argv[5] != "-lc" || body["workdir"] != "/w" || body["timeout_seconds"] != float64(2) {
 		t.Errorf("body = %v", body)
 	}
 	res, err = box.Exec.Run(ctx, []string{"false"}, &sandbox.ExecOptions{Check: true})
@@ -203,6 +203,54 @@ func TestExecRunsThroughTheHarnessAndReturnsAnExecResult(t *testing.T) {
 		if strings.Contains(call, "/v2/sandboxes") {
 			t.Errorf("call %s is on the sandbox API", call)
 		}
+	}
+}
+
+func TestExecUserWrapper(t *testing.T) {
+	a, box := newAgent(t)
+	a.handlers["POST "+sessions+"/s-1/sandbox/exec"] = reply(200, `{"exit_code":0,"stdout":"","stderr":""}`)
+	ctx := context.Background()
+	last := func() []any { return a.bodies[len(a.bodies)-1]["argv"].([]any) }
+	join := func(v []any) string {
+		parts := make([]string, len(v))
+		for i, x := range v {
+			parts[i] = x.(string)
+		}
+		return strings.Join(parts, "|")
+	}
+	cases := []struct {
+		name string
+		run  func() error
+		want string
+	}{
+		{"shell default", func() error { _, err := box.Exec.RunShell(ctx, "id", nil); return err }, "runuser|-u|agent|--|bash|-lc|id"},
+		{"argv default", func() error { _, err := box.Exec.Run(ctx, []string{"ls", "-la"}, nil); return err }, "runuser|-u|agent|--|ls|-la"},
+		{"root", func() error { _, err := box.Exec.RunShell(ctx, "id", &sandbox.ExecOptions{User: "root"}); return err }, "bash|-lc|id"},
+		{"uid 0", func() error { _, err := box.Exec.Run(ctx, []string{"id"}, &sandbox.ExecOptions{User: "0"}); return err }, "id"},
+		{"custom", func() error {
+			_, err := box.Exec.Run(ctx, []string{"id"}, &sandbox.ExecOptions{User: "bob"})
+			return err
+		}, "runuser|-u|bob|--|id"},
+	}
+	for _, c := range cases {
+		if err := c.run(); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got := join(last()); got != c.want {
+			t.Errorf("%s: argv = %s, want %s", c.name, got, c.want)
+		}
+	}
+	if _, err := box.Exec.Run(ctx, []string{"id"}, &sandbox.ExecOptions{User: "a b", Cwd: "/w"}); err == nil || !strings.Contains(err.Error(), "whitespace") {
+		t.Errorf("bad user: %v", err)
+	}
+	if _, err := box.Exec.Run(ctx, []string{"pwd"}, &sandbox.ExecOptions{Cwd: "/tmp"}); err != nil {
+		t.Fatal(err)
+	}
+	if a.bodies[len(a.bodies)-1]["workdir"] != "/tmp" {
+		t.Errorf("body = %v", a.bodies[len(a.bodies)-1])
+	}
+	if n := len(a.bodies); n != len(cases)+2 {
+		t.Errorf("bad user sent a request: %d bodies", n)
 	}
 }
 
