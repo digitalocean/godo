@@ -314,6 +314,9 @@ for ev, err := range s.Events(ctx) {              // started, stdout, stderr, ex
 term, err := sb.Exec.Start(ctx, nil, &sandbox.ExecStartOptions{PTY: &sandbox.PTYOptions{Rows: 24, Cols: 80}})
 err = term.Resize(ctx, 40, 120) // 1 to 1000
 res, err = term.Wait(ctx, &sandbox.AttachOptions{OnStdout: func(text string) { fmt.Print(text) }})
+
+// Or attach the local TTY in one call (requires a real terminal):
+err = sb.Shell(ctx, nil)
 ```
 
 Set `Check: true` to get a `*sandbox.CommandError` (use `errors.As`) when the process exits non-zero: `Run` and `RunShell` still return the result, and `CommandError.Result` holds it too. `ExecOptions.Timeout` and `ExecStartOptions.Timeout` take a `time.Duration`, rounded up to whole seconds, as an alternative to `TimeoutSeconds` (set only one). `ExecResult.OK` is true when the exit code is 0. Go keeps `sb.Exec.Run` rather than a callable `sb.Exec(...)` because Go cannot call a struct field.
