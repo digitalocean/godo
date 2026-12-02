@@ -13,6 +13,11 @@ import (
 // harness API (AgentHandle.Exec). Get it from AgentSandbox.Exec. It returns the
 // same *ExecResult as Exec, with the duration measured here.
 //
+// The harness exec runs as root, but the agent runs as the user "agent" and
+// cannot write files root creates under /workspace. So by default the command
+// runs as DefaultAgentUser, through runuser. Set ExecOptions.User to another
+// user, or to "root" (or "0") to run it as the harness does, with no wrapper.
+//
 // The harness exec waits for the process and returns its output at once. It has
 // no environment, stdin, output callbacks, terminal or streaming: those options
 // return an *UnsupportedError, and so do Start and Stream.
@@ -20,8 +25,13 @@ type AgentExec struct {
 	box *AgentSandbox
 }
 
+// DefaultAgentUser is the user the agent runs as in the harness template, and
+// the default ExecOptions.User. Change it if the template names it otherwise.
+const DefaultAgentUser = "agent"
+
 // Run runs an executable and its arguments and waits for it to exit. Cwd,
-// Timeout, TimeoutSeconds and Check are honored, as in Exec.Run.
+// Timeout, TimeoutSeconds, Check and User are honored. User defaults to
+// DefaultAgentUser.
 func (e *AgentExec) Run(ctx context.Context, argv []string, opts *ExecOptions) (*ExecResult, error) {
 	if opts == nil {
 		opts = &ExecOptions{}
@@ -41,6 +51,14 @@ func (e *AgentExec) Run(ctx context.Context, argv []string, opts *ExecOptions) (
 	if len(argv) > 0 && strings.TrimSpace(argv[0]) == "" {
 		return nil, errors.New("sandbox: the executable (argv[0]) must not be empty")
 	}
+	user := opts.User
+	if user == "" {
+		user = DefaultAgentUser
+	}
+	if strings.ContainsAny(user, " \t\r\n") {
+		return nil, errors.New("sandbox: ExecOptions.User must not contain whitespace")
+	}
+	argv = asUser(user, argv)
 	begin := time.Now()
 	out, err := e.box.Agent.Exec(ctx, argv, &godo.HostedAgentSandboxExecRequest{Workdir: opts.Cwd, TimeoutSeconds: timeout})
 	if err != nil {
@@ -65,6 +83,17 @@ func (e *AgentExec) RunShell(ctx context.Context, command string, opts *ExecOpti
 		return nil, errors.New("sandbox: command must not be empty")
 	}
 	return e.Run(ctx, []string{"bash", "-lc", command}, opts)
+}
+
+// asUser wraps argv to run as user. Root runs as the harness runs it. runuser
+// sets HOME and the other login variables for the user (checked live), so no
+// env wrapper is needed.
+func asUser(user string, argv []string) []string {
+	if len(argv) == 0 || user == "root" || user == "0" {
+		return argv
+	}
+	wrapped := []string{"runuser", "-u", user, "--"}
+	return append(wrapped, argv...)
 }
 
 func noOption(name string) error {

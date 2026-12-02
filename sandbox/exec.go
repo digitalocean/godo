@@ -43,6 +43,10 @@ type ExecOptions struct {
 	// OnStdout and OnStderr are called with each chunk of output as it arrives.
 	OnStdout func(text string)
 	OnStderr func(text string)
+	// User is the user an agent sandbox runs the command as. It defaults to
+	// "agent" there. Only AgentExec honors it: a bare sandbox returns an
+	// *UnsupportedError when it is set.
+	User string
 }
 
 // PTYOptions turn a terminal on for Exec.Start. Zero fields use the defaults:
@@ -141,6 +145,9 @@ const maxTerminalSize = 1000
 func (e *Exec) Run(ctx context.Context, argv []string, opts *ExecOptions) (*ExecResult, error) {
 	if opts == nil {
 		opts = &ExecOptions{}
+	}
+	if opts.User != "" {
+		return nil, unsupported("ExecOptions.User is only supported on an agent sandbox")
 	}
 	timeout, err := execTimeoutSeconds(opts.TimeoutSeconds, opts.Timeout)
 	if err != nil {
