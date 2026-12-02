@@ -41,6 +41,7 @@ Run each from the repository root, for example `go run ./examples/sandbox/01-hel
 | [`14-archive`](14-archive/main.go) | `WriteArchive` and `ReadArchive`: a tar in and out of a directory |
 | [`15-network`](15-network/main.go) | No internet access, a default sandbox, `EnvVars` as secrets |
 | [`16-client`](16-client/main.go) | A `Client` with an explicit token and API URL; wrapping a `godo.Client` |
+| [`17-shell`](17-shell/main.go) | Opens an interactive shell on your terminal and prints its exit code |
 
 Every program that creates something deletes it at the end with `defer`. A failed call goes through `fail`, which logs the error and the request id and exits; `log.Fatal` skips deferred calls, so after a failure a sandbox can stay behind (see Cost and cleanup).
 
@@ -231,6 +232,15 @@ wrapped := &sandbox.Client{API: myGodoClient} // reuse a godo client you already
 ```
 
 A `Client` owns its token and API URL; an empty `Config` reads the two environment variables. There is no per-call token in Go: to use another token, make another client (the program shows a wrong token answering 401). `Client.API` is the `*godo.Client` underneath, so you can wrap your own.
+
+## 17. Shell
+
+```go
+code, err := sb.Shell(ctx, nil) // default shell; run from a terminal
+code, err = sb.Shell(ctx, &sandbox.ShellOptions{Cwd: "/workspace", Rows: 30, Cols: 100})
+```
+
+`Shell` is an `Exec.Start` with a PTY and no command, bridged to your terminal: raw mode (restored on exit), window resizes forwarded, output passed through as bytes. It returns the remote exit code; a non-zero code is not an error. Stdin must be a TTY, or it fails with `shell requires a local TTY`. It returns when the remote shell exits; the goroutine reading stdin may swallow one later keypress. Bare sandboxes only.
 
 ## Known limits
 
