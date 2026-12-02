@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/digitalocean/godo"
 )
@@ -82,6 +83,33 @@ func (e *BuildError) Error() string {
 		return msg + ": " + e.Log
 	}
 	return msg
+}
+
+// ExecGrace is how long past an exec's own timeout the client waits for the
+// sandbox to answer before it gives up with a *TimeoutError. The server is
+// expected to end the stream at the command's timeout; the grace covers its
+// own lag. An exec without a timeout has no client deadline.
+const ExecGrace = 15 * time.Second
+
+// execGrace is ExecGrace; tests shorten it.
+var execGrace = ExecGrace
+
+// TimeoutError is returned when the sandbox sent nothing for longer than an
+// exec's timeout plus ExecGrace. The command may still be running. It is not
+// returned when the caller's own ctx ends: that returns ctx.Err().
+type TimeoutError struct{}
+
+func (*TimeoutError) Error() string {
+	return "sandbox: the sandbox sent nothing after the command's timeout, so the call gave up; the command may still be running"
+}
+
+// Timeout reports true, so the error satisfies net.Error style checks.
+func (*TimeoutError) Timeout() bool { return true }
+
+// IsTimeout reports whether err is a *TimeoutError.
+func IsTimeout(err error) bool {
+	var t *TimeoutError
+	return errors.As(err, &t)
 }
 
 func hasStatus(err error, status int) bool {
