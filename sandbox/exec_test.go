@@ -347,3 +347,130 @@ func TestBareExecRefusesUser(t *testing.T) {
 		t.Errorf("err = %v, calls = %v", err, a.calls)
 	}
 }
+
+// quiet serves a stream that sends head, then nothing until the request ends.
+func quiet(head string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if head != "" {
+			fmt.Fprint(w, head)
+			w.(http.Flusher).Flush()
+		}
+		<-r.Context().Done()
+	}
+}
+
+func TestExecRunGivesUpWhenTheServerNeverAnswers(t *testing.T) {
+	defer sandbox.SetExecGrace(100 * time.Millisecond)()
+	a, sb := sandboxWithCommands(t)
+	a.handlers[execPath] = quiet("")
+
+	start := time.Now()
+	res, err := sb.Exec.Run(context.Background(), []string{"sleep", "30"}, &sandbox.ExecOptions{TimeoutSeconds: 1})
+	if res != nil || !sandbox.IsTimeout(err) {
+		t.Fatalf("Run = %+v, %v; want a timeout error", res, err)
+	}
+	var te *sandbox.TimeoutError
+	if !errors.As(err, &te) || !strings.Contains(err.Error(), "the command may still be running") {
+		t.Errorf("err = %v", err)
+	}
+	if d := time.Since(start); d < time.Second || d > 3*time.Second {
+		t.Errorf("gave up after %v, want about 1.1s", d)
+	}
+}
+
+func TestExecRunShellGivesUpWhenTheStreamGoesQuiet(t *testing.T) {
+	defer sandbox.SetExecGrace(100 * time.Millisecond)()
+	a, sb := sandboxWithCommands(t)
+	a.handlers[execPath] = quiet(stdout([]byte("partial")))
+
+	var out []string
+	_, err := sb.Exec.RunShell(context.Background(), "sleep 30", &sandbox.ExecOptions{
+		Timeout: time.Second, OnStdout: func(s string) { out = append(out, s) }})
+	if !sandbox.IsTimeout(err) {
+		t.Fatalf("err = %v, want a timeout error", err)
+	}
+	if strings.Join(out, "") != "partial" {
+		t.Errorf("out = %q", out)
+	}
+}
+
+func TestExecStartGivesUpWhenNothingArrives(t *testing.T) {
+	defer sandbox.SetExecGrace(100 * time.Millisecond)()
+	a, sb := sandboxWithCommands(t)
+	a.handlers[execPath] = quiet("")
+	if _, err := sb.Exec.Start(context.Background(), []string{"sleep", "30"},
+		&sandbox.ExecStartOptions{TimeoutSeconds: 1}); !sandbox.IsTimeout(err) {
+		t.Fatalf("Start err = %v, want a timeout error", err)
+	}
+
+	a.handlers[execPath] = quiet(ev(`{"started":{"exec_id":"e1"}}`))
+	s, err := sb.Exec.Start(context.Background(), []string{"sleep", "30"}, &sandbox.ExecStartOptions{TimeoutSeconds: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	_, err = s.Wait(context.Background(), nil)
+	if !sandbox.IsTimeout(err) {
+		t.Fatalf("Wait err = %v, want a timeout error", err)
+	}
+}
+
+func TestExecIdleDeadlineResetsOnEachChunk(t *testing.T) {
+	defer sandbox.SetExecGrace(300 * time.Millisecond)()
+	a, sb := sandboxWithCommands(t)
+	a.handlers[execPath] = func(w http.ResponseWriter, r *http.Request) {
+		// 4 keepalives 0.5s apart: 2s in all, past the 1.3s limit, never quiet that long.
+		for i := 0; i < 4; i++ {
+			fmt.Fprint(w, ev(`{"keepalive":{}}`))
+			w.(http.Flusher).Flush()
+			time.Sleep(500 * time.Millisecond)
+		}
+		fmt.Fprint(w, execExit(0, "2000"))
+	}
+	res, err := sb.Exec.Run(context.Background(), []string{"x"}, &sandbox.ExecOptions{TimeoutSeconds: 1})
+	if err != nil || !res.OK {
+		t.Fatalf("Run = %+v, %v", res, err)
+	}
+}
+
+func TestExecCallerCancelReturnsCtxErrNotATimeout(t *testing.T) {
+	defer sandbox.SetExecGrace(time.Minute)()
+	a, sb := sandboxWithCommands(t)
+	a.handlers[execPath] = quiet(stdout([]byte("x")))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	_, err := sb.Exec.Run(ctx, []string{"sleep", "30"}, &sandbox.ExecOptions{TimeoutSeconds: 30})
+	if !errors.Is(err, context.DeadlineExceeded) || sandbox.IsTimeout(err) {
+		t.Errorf("Run err = %v, want context.DeadlineExceeded", err)
+	}
+
+	a.handlers[execPath] = quiet("")
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel2()
+	_, err = sb.Exec.Run(ctx2, []string{"sleep", "30"}, &sandbox.ExecOptions{TimeoutSeconds: 30})
+	if !errors.Is(err, context.DeadlineExceeded) || sandbox.IsTimeout(err) {
+		t.Errorf("Run (no headers) err = %v, want context.DeadlineExceeded", err)
+	}
+}
+
+func TestExecWithoutATimeoutHasNoClientDeadline(t *testing.T) {
+	defer sandbox.SetExecGrace(10 * time.Millisecond)()
+	a, sb := sandboxWithCommands(t)
+	a.handlers[execPath] = func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		fmt.Fprint(w, execExit(0, "300"))
+	}
+	if res, err := sb.Exec.Run(context.Background(), []string{"x"}, nil); err != nil || !res.OK {
+		t.Fatalf("Run = %+v, %v", res, err)
+	}
+}
+
+func TestIsTimeout(t *testing.T) {
+	if sandbox.IsTimeout(nil) || sandbox.IsTimeout(errors.New("x")) || sandbox.IsTimeout(context.DeadlineExceeded) {
+		t.Error("IsTimeout true for a non-timeout")
+	}
+	if !sandbox.IsTimeout(fmt.Errorf("wrap: %w", &sandbox.TimeoutError{})) {
+		t.Error("IsTimeout false for a wrapped TimeoutError")
+	}
+}
