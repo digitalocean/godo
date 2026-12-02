@@ -8,6 +8,7 @@ import (
 	"iter"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/digitalocean/godo"
@@ -100,6 +101,55 @@ func (e *CommandError) Error() string {
 	return fmt.Sprintf("sandbox: command exited with code %d", e.Result.ExitCode)
 }
 
+// watchdog gives an exec with a timeout a client deadline: it cancels the
+// request context when nothing has arrived for timeout + execGrace. Each event
+// received, keepalives included, restarts the wait. A nil watchdog does
+// nothing, which is the case when no timeout is set.
+type watchdog struct {
+	d     time.Duration
+	timer *time.Timer
+	fired atomic.Bool
+}
+
+// newExecContext returns the context for the exec request and its watchdog.
+// With no timeout it returns a cancelable ctx and a nil watchdog.
+func newExecContext(ctx context.Context, timeoutSeconds int64) (context.Context, context.CancelFunc, *watchdog) {
+	ctx, cancel := context.WithCancel(ctx)
+	if timeoutSeconds <= 0 {
+		return ctx, cancel, nil
+	}
+	w := &watchdog{d: time.Duration(timeoutSeconds)*time.Second + execGrace}
+	w.timer = time.AfterFunc(w.d, func() {
+		w.fired.Store(true)
+		cancel()
+	})
+	return ctx, cancel, w
+}
+
+func (w *watchdog) reset() {
+	if w != nil {
+		w.timer.Reset(w.d)
+	}
+}
+
+func (w *watchdog) stop() {
+	if w != nil {
+		w.timer.Stop()
+	}
+}
+
+// err maps a failure to the right error: the caller's ctx.Err() when it
+// ended, a *TimeoutError when the watchdog fired, else err.
+func (w *watchdog) err(caller context.Context, err error) error {
+	if caller.Err() != nil {
+		return caller.Err()
+	}
+	if w != nil && w.fired.Load() {
+		return &TimeoutError{}
+	}
+	return err
+}
+
 // execTimeoutSeconds returns the timeout in seconds from the two ways to set
 // it. A duration is rounded up to whole seconds.
 func execTimeoutSeconds(seconds int64, d time.Duration) (int64, error) {
@@ -156,12 +206,16 @@ func (e *Exec) Run(ctx context.Context, argv []string, opts *ExecOptions) (*Exec
 	if err := validateExec(req); err != nil {
 		return nil, err
 	}
-	stream, _, err := e.client.API.Sandboxes.StartExec(ctx, e.sandboxID, req)
+	rctx, cancel, wd := newExecContext(ctx, timeout)
+	defer cancel()
+	defer wd.stop()
+	stream, _, err := e.client.API.Sandboxes.StartExec(rctx, e.sandboxID, req)
 	if err != nil {
-		return nil, err
+		return nil, wd.err(ctx, err)
 	}
-	s := &ExecSession{client: e.client, sandboxID: e.sandboxID, stream: stream}
+	s := &ExecSession{client: e.client, sandboxID: e.sandboxID, stream: stream, wd: wd, caller: ctx}
 	defer s.Close()
+	wd.reset()
 	res, err := s.Wait(ctx, &AttachOptions{OnStdout: opts.OnStdout, OnStderr: opts.OnStderr})
 	if err != nil {
 		return nil, err
@@ -207,11 +261,15 @@ func (e *Exec) Start(ctx context.Context, argv []string, opts *ExecStartOptions)
 	if err := validateExec(req); err != nil {
 		return nil, err
 	}
-	stream, _, err := e.client.API.Sandboxes.StartExec(ctx, e.sandboxID, req)
+	rctx, cancel, wd := newExecContext(ctx, timeout)
+	stream, _, err := e.client.API.Sandboxes.StartExec(rctx, e.sandboxID, req)
 	if err != nil {
-		return nil, err
+		wd.stop()
+		cancel()
+		return nil, wd.err(ctx, err)
 	}
-	s := &ExecSession{client: e.client, sandboxID: e.sandboxID, stream: stream}
+	wd.reset()
+	s := &ExecSession{client: e.client, sandboxID: e.sandboxID, stream: stream, wd: wd, caller: ctx, cancel: cancel}
 	if !keepOpen && req.PTY == nil {
 		return s, nil
 	}
@@ -219,16 +277,14 @@ func (e *Exec) Start(ctx context.Context, argv []string, opts *ExecStartOptions)
 	for {
 		raw, err := stream.Next()
 		if err == io.EOF {
-			stream.Close()
+			s.Close()
 			return nil, errors.New("sandbox: the exec stream ended before the process started")
 		}
 		if err != nil {
-			stream.Close()
-			if ctx.Err() != nil {
-				err = ctx.Err()
-			}
-			return nil, err
+			s.Close()
+			return nil, wd.err(ctx, err)
 		}
+		wd.reset()
 		ev := toExecEvent(raw)
 		if ev == nil {
 			continue
@@ -288,6 +344,10 @@ type ExecSession struct {
 	sandboxID string
 	stream    *godo.SandboxExecStream
 
+	wd     *watchdog       // client deadline for an exec with a timeout; nil if none
+	caller context.Context // the caller's ctx, to tell its end from the watchdog's
+	cancel context.CancelFunc
+
 	// ExecID identifies the exec. It is empty for a plain exec, which was
 	// started without KeepStdinOpen or PTY.
 	ExecID string
@@ -317,7 +377,7 @@ func (s *ExecSession) Events(ctx context.Context) iter.Seq2[*ExecEvent, error] {
 			yield(nil, errors.New("sandbox: the exec's events were already read"))
 			return
 		}
-		defer s.stream.Close()
+		defer s.Close()
 		stop := context.AfterFunc(ctx, func() { s.stream.Close() })
 		defer stop()
 
@@ -337,10 +397,13 @@ func (s *ExecSession) Events(ctx context.Context) iter.Seq2[*ExecEvent, error] {
 			if err != nil {
 				if ctx.Err() != nil {
 					err = ctx.Err()
+				} else {
+					err = s.wd.err(s.callerCtx(), err)
 				}
 				yield(nil, err)
 				return
 			}
+			s.wd.reset()
 			ev := toExecEvent(raw)
 			if ev == nil {
 				continue
@@ -460,5 +523,17 @@ func (s *ExecSession) Resize(ctx context.Context, rows, cols int) error {
 
 // Close disconnects the stream. The process may keep running.
 func (s *ExecSession) Close() error {
-	return s.stream.Close()
+	s.wd.stop()
+	err := s.stream.Close()
+	if s.cancel != nil {
+		s.cancel()
+	}
+	return err
+}
+
+func (s *ExecSession) callerCtx() context.Context {
+	if s.caller == nil {
+		return context.Background()
+	}
+	return s.caller
 }
