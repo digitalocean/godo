@@ -8,7 +8,7 @@
 // read inside the sandbox.
 //
 // A bare sandbox accepts only two egress settings: unrestricted (the default)
-// or none (AllowInternetAccess false). Host allowlists need an agent. The
+// or none (AllowInternetAccess false). Host allowlists are in 19-egress. The
 // godo SDK has no separate secrets option: the values of EnvVars are the
 // secrets, and the API never returns them.
 //

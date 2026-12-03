@@ -42,6 +42,8 @@ Run each from the repository root, for example `go run ./examples/sandbox/01-hel
 | [`15-network`](15-network/main.go) | No internet access, a default sandbox, `EnvVars` as secrets |
 | [`16-client`](16-client/main.go) | A `Client` with an explicit token and API URL; wrapping a `godo.Client` |
 | [`17-shell`](17-shell/main.go) | Opens an interactive shell on your terminal and prints its exit code |
+| [`18-restore`](18-restore/main.go) | Starts a new sandbox from a snapshot with `RestoreFromSnapshotID` |
+| [`19-egress`](19-egress/main.go) | `Network.AllowHosts`: a sandbox that reaches only the hosts you name |
 
 Every program that creates something deletes it at the end with `defer`. A failed call goes through `fail`, which logs the error and the request id and exits; `log.Fatal` skips deferred calls, so after a failure a sandbox can stay behind (see Cost and cleanup).
 
@@ -221,7 +223,7 @@ closed, _ := c.Create(ctx, &sandbox.CreateParams{AllowInternetAccess: &offline})
 open, _ := c.Create(ctx, &sandbox.CreateParams{EnvVars: map[string]string{"API_KEY": "..."}})
 ```
 
-In the offline sandbox `exec` works but an outbound `curl` fails (`blocked`); in a default sandbox it works (`ok`). `EnvVars` are set at create time and the API never returns them, so use them for secrets; the program reads one inside the sandbox. A bare sandbox accepts only unrestricted egress or none; host allowlists need an agent. There is no separate `secrets` option in the Go SDK.
+In the offline sandbox `exec` works but an outbound `curl` fails (`blocked`); in a default sandbox it works (`ok`). `EnvVars` are set at create time and the API never returns them, so use them for secrets; the program reads one inside the sandbox. A bare sandbox accepts only unrestricted egress or none; host allowlists are in `19-egress`. There is no separate `secrets` option in the Go SDK.
 
 ## 16. Client
 
@@ -242,6 +244,24 @@ code, err = sb.Shell(ctx, &sandbox.ShellOptions{Cwd: "/workspace", Rows: 30, Col
 
 `Shell` is an `Exec.Start` with a PTY and no command, bridged to your terminal: raw mode (restored on exit), window resizes forwarded, output passed through as bytes. It returns the remote exit code; a non-zero code is not an error. Stdin must be a TTY, or it fails with `shell requires a local TTY`. It returns when the remote shell exits; the goroutine reading stdin may swallow one later keypress. Bare sandboxes only.
 
+## 18. Restore from a snapshot
+
+```go
+copy, err := c.Create(ctx, &sandbox.CreateParams{RestoreFromSnapshotID: snap.ID()})
+```
+
+Starts a sandbox from a `COMPLETE` snapshot of your team: the memory and boot disk come back as they were. `Size` must match the snapshot's source sandbox (set it if the source did not use the default), and `EnvVars` must be empty because the snapshot keeps its environment. The example writes a file, takes a snapshot, restores it and reads the file back. Expect `file     : from the first sandbox`.
+
+## 19. Egress allow lists
+
+```go
+sb, err := c.Create(ctx, &sandbox.CreateParams{
+	Network: &godo.SandboxNetwork{AllowHosts: []string{"api.github.com"}},
+})
+```
+
+`Network` limits where the sandbox can connect. A non-empty `AllowHosts` (domains such as `api.github.com` or `*.example.com`) or `AllowIPs` (exact addresses) turns on a default-deny proxy; the platform file-transfer host stays reachable. `VPCUUID` and `SubnetUUID` route egress through one of your VPCs. It is set at create time only and is not returned by `Get`. It cannot be combined with `AllowInternetAccess` false; `Create` returns an error before sending. Expect `HTTP 200` for the allowed host and a failed `curl` (exit 56) for any other.
+
 ## Known limits
 
 | Area | What happens | What to do |
@@ -252,7 +272,7 @@ code, err = sb.Shell(ctx, &sandbox.ShellOptions{Cwd: "/workspace", Rows: 30, Col
 | `Files.ReadArchive` | 400 for a file path | Use a directory; `Files.Read` for a file |
 | `Exec` timeout | A command that runs into its timeout answers 504 after about 10 seconds | Keep exec calls short; use `Commands.Start` for long jobs |
 | `Template.Delete` | 400 while a build is active | Wait for the build first |
-| Egress | Bare sandboxes accept only none or unrestricted | Host lists need an agent |
+| Egress | Bare sandboxes accept only none or unrestricted | Host lists: use `Network` (see `19-egress`) |
 
 ## Cost and cleanup
 
