@@ -44,6 +44,9 @@ Run each from the repository root, for example `go run ./examples/sandbox/01-hel
 | [`17-shell`](17-shell/main.go) | Opens an interactive shell on your terminal and prints its exit code |
 | [`18-restore`](18-restore/main.go) | Starts a new sandbox from a snapshot with `RestoreFromSnapshotID` |
 | [`19-egress`](19-egress/main.go) | `Network.AllowHosts`: a sandbox that reaches only the hosts you name |
+| [`20-rollback`](20-rollback/main.go) | `Rollback`: put a sandbox back to a snapshot, same ID |
+| [`21-fork`](21-fork/main.go) | `Fork`: start copies of a sandbox from its current state |
+| [`22-mounts`](22-mounts/main.go) | `Mounts`: a Spaces or S3 bucket mounted with FUSE (needs a bucket and keys) |
 
 Every program that creates something deletes it at the end with `defer`. A failed call goes through `fail`, which logs the error and the request id and exits; `log.Fatal` skips deferred calls, so after a failure a sandbox can stay behind (see Cost and cleanup).
 
@@ -261,6 +264,34 @@ sb, err := c.Create(ctx, &sandbox.CreateParams{
 ```
 
 `Network` limits where the sandbox can connect. A non-empty `AllowHosts` (domains such as `api.github.com` or `*.example.com`) or `AllowIPs` (exact addresses) turns on a default-deny proxy; the platform file-transfer host stays reachable. `VPCUUID` and `SubnetUUID` route egress through one of your VPCs. It is set at create time only and is not returned by `Get`. It cannot be combined with `AllowInternetAccess` false; `Create` returns an error before sending. Expect `HTTP 200` for the allowed host and a failed `curl` (exit 56) for any other.
+
+## 20. Roll back
+
+```go
+err := sb.Rollback(ctx, snap.ID())
+```
+
+Restores the sandbox to one of its own `COMPLETE` snapshots. It keeps its ID and is running when the call returns; the boot disk and memory come from the snapshot and the environment variables are the current ones. Running commands end and in-flight file transfers are cancelled. The snapshot must be from this sandbox, and a sandbox with a workspace cannot be rolled back. The example changes a file, rolls back and shows the original again.
+
+## 21. Fork
+
+```go
+forks, err := sb.Fork(ctx, 2) // 1 to 4
+for _, f := range forks { /* f.Sandbox or f.Err */ }
+```
+
+Starts `count` new sandboxes from the current state of a running or paused sandbox. Every fork starts from one snapshot (`SnapshotID` on each result) that you own: it counts against your snapshot quota until you delete it with `DeleteSnapshot`, and deleting it does not affect the forks. A fork that cannot start has `Err` set (a `*sandbox.ForkError`) while the others start, so check each one. A retry creates new forks. The source cannot have a workspace. The example forks twice, reads the same file in both and cleans up.
+
+## 22. Mounts
+
+```go
+sb, err := c.Create(ctx, &sandbox.CreateParams{Mounts: []godo.SandboxMount{{
+	Path: "/workspace/data", Bucket: "my-bucket", Endpoint: "https://nyc3.digitaloceanspaces.com",
+	AccessKey: key, SecretKey: secret, ReadOnly: true,
+}}})
+```
+
+Mounts a Spaces or S3 bucket with FUSE before `Create` returns. Up to 8. `Path` is a plain absolute path below `/workspace`, `Bucket` is the name only, `Endpoint` is an `https://` URL and `Prefix` limits the mount to a folder. The keys are used for the mount only and are never returned. Your team must be enrolled for S3 mounts, and `Mounts` cannot be combined with `RestoreFromSnapshotID`. The example needs `SPACES_BUCKET`, `SPACES_ENDPOINT`, `SPACES_ACCESS_KEY` and `SPACES_SECRET_KEY`, and exits with a note when they are not set.
 
 ## Known limits
 
