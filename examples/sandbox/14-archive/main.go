@@ -15,29 +15,27 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	"log"
 
-	"github.com/digitalocean/godo"
 	"github.com/digitalocean/godo/sandbox"
 )
 
 func main() {
 	ctx := context.Background()
 
+	// 1. Make a client and a sandbox. The sandbox is deleted when main returns.
 	c, err := sandbox.NewClient(nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	sb, err := c.Create(ctx, nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	defer sb.Kill(ctx)
 
-	// Build a tar in memory with the standard library.
+	// 2. Build a tar in memory with the standard library.
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	for name, body := range map[string]string{
@@ -46,67 +44,55 @@ func main() {
 		"src/util.txt": "helper\n",
 	} {
 		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body))}); err != nil {
-			fail(err)
+			panic(err)
 		}
 		if _, err := tw.Write([]byte(body)); err != nil {
-			fail(err)
+			panic(err)
 		}
 	}
 	if err := tw.Close(); err != nil {
-		fail(err)
+		panic(err)
 	}
 
-	// Upload: the tar is unpacked into the directory.
+	// 3. Upload: the tar is unpacked into the directory.
 	info, err := sb.Files.WriteArchive(ctx, "/workspace/project", buf.Bytes())
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	fmt.Println("uploaded :", info.Path, info.BytesWritten, "bytes")
 
+	// 4. Look at the files inside the sandbox and run one of them.
 	res, err := sb.Exec.RunShell(ctx, "cd /workspace/project && find . -type f | sort && python3 src/main.py", &sandbox.ExecOptions{Check: true})
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	fmt.Print("in sandbox:\n", res.Stdout)
 
-	// Download a directory as a tar and list its entries.
+	// 5. Download the directory as a tar.
 	data, err := sb.Files.ReadArchive(ctx, "/workspace/project")
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	fmt.Println("downloaded dir:", len(data), "bytes")
-	listTar(data)
 
-	// ReadArchive needs a directory. A file path is rejected with 400 ("as_archive
-	// requires a directory path"); read a single file with Files.Read instead.
-	if _, err := sb.Files.ReadArchive(ctx, "/workspace/project/README.md"); sandbox.IsInvalidRequest(err) {
-		var apiErr *godo.ErrorResponse
-		errors.As(err, &apiErr)
-		fmt.Printf("file as tar: rejected (request_id=%s)\n", apiErr.RequestID)
-	} else if err != nil {
-		fail(err)
-	}
-}
-
-func listTar(data []byte) {
+	// 6. List the entries of the tar you got back.
 	tr := tar.NewReader(bytes.NewReader(data))
 	for {
 		h, err := tr.Next()
 		if err == io.EOF {
-			return
+			break
 		}
 		if err != nil {
-			fail(err)
+			panic(err)
 		}
 		fmt.Printf("  %s (%d bytes)\n", h.Name, h.Size)
 	}
-}
 
-// fail logs the error and, for an API error, the request ID to quote in a bug report.
-func fail(err error) {
-	var apiErr *godo.ErrorResponse
-	if errors.As(err, &apiErr) {
-		log.Fatalf("%v\nrequest_id: %s", err, apiErr.RequestID)
+	// 7. ReadArchive needs a directory. A file path is rejected with 400; read a
+	// single file with Files.Read instead.
+	_, err = sb.Files.ReadArchive(ctx, "/workspace/project/README.md")
+	if !sandbox.IsInvalidRequest(err) {
+		panic(fmt.Sprintf("expected an invalid request error, got %v", err))
 	}
-	log.Fatal(err)
+	fmt.Println("file as tar: rejected,", err)
 }

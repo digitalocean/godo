@@ -20,60 +20,60 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log"
 	"strings"
 
 	"github.com/digitalocean/godo"
 	"github.com/digitalocean/godo/sandbox"
 )
 
-func probe(url string) string {
-	return "curl -sS -m 10 -o /dev/null -w 'HTTP %{http_code}' " + url
-}
-
 func main() {
 	ctx := context.Background()
 
+	// 1. Make a client.
 	c, err := sandbox.NewClient(nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
+
+	// 2. Create a sandbox that may reach only api.github.com. It is deleted when
+	// main returns.
 	sb, err := c.Create(ctx, &sandbox.CreateParams{
 		Network: &godo.SandboxNetwork{AllowHosts: []string{"api.github.com"}},
 	})
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	defer sb.Kill(ctx)
 
-	for _, host := range []string{"api.github.com", "example.com"} {
-		res, err := sb.Exec.RunShell(ctx, probe("https://"+host), nil)
-		if err != nil {
-			fail(err)
-		}
-		out := strings.TrimSpace(res.Stdout)
-		if out == "" {
-			out = strings.TrimSpace(res.Stderr)
-		}
-		fmt.Printf("%-16s exit %d  %s\n", host, res.ExitCode, out)
+	// 3. Request the allowed host. It should answer with an HTTP status.
+	allowed, err := sb.Exec.RunShell(ctx, "curl -sS -m 10 -o /dev/null -w 'HTTP %{http_code}' https://api.github.com", nil)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("api.github.com   exit %d  %s\n", allowed.ExitCode, strings.TrimSpace(allowed.Stdout))
+	if allowed.ExitCode != 0 {
+		panic("the request to the allowed host failed: " + strings.TrimSpace(allowed.Stderr))
 	}
 
-	// Bad combinations are refused before a request is sent.
+	// 4. Request any other host. It should fail.
+	blocked, err := sb.Exec.RunShell(ctx, "curl -sS -m 10 -o /dev/null -w 'HTTP %{http_code}' https://example.com", nil)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("example.com      exit %d  %s\n", blocked.ExitCode, strings.TrimSpace(blocked.Stderr))
+	if blocked.ExitCode == 0 {
+		panic("the request to a host that is not allowed worked, which it should not")
+	}
+
+	// 5. A bad combination is refused before any request is sent.
 	off := false
 	_, err = c.Create(ctx, &sandbox.CreateParams{
 		Network:             &godo.SandboxNetwork{AllowHosts: []string{"a.example.com"}},
 		AllowInternetAccess: &off,
 	})
-	fmt.Println("refused  :", err)
-}
-
-// fail prints the error with the request ID when the API sent one, then exits.
-func fail(err error) {
-	var apiErr *godo.ErrorResponse
-	if errors.As(err, &apiErr) {
-		log.Fatalf("%v\nrequest_id: %s", err, apiErr.RequestID)
+	if err == nil {
+		panic("expected Network with AllowInternetAccess false to be refused")
 	}
-	log.Fatal(err)
+	fmt.Println("refused  :", err)
 }

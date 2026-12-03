@@ -21,9 +21,7 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log"
 	"os"
 	"strings"
 	"time"
@@ -32,110 +30,81 @@ import (
 	"github.com/digitalocean/godo/sandbox"
 )
 
-const (
-	roPath = "/workspace/readonly"
-	rwPath = "/workspace/readwrite"
-)
-
 func main() {
+	ctx := context.Background()
+
+	// 1. Read the bucket settings. Stop with a note if any is missing.
 	bucket, endpoint := os.Getenv("SPACES_BUCKET"), os.Getenv("SPACES_ENDPOINT")
 	accessKey, secretKey := os.Getenv("SPACES_ACCESS_KEY"), os.Getenv("SPACES_SECRET_KEY")
+	prefix := os.Getenv("SPACES_PREFIX")
 	if bucket == "" || endpoint == "" || accessKey == "" || secretKey == "" {
 		fmt.Println("Set SPACES_BUCKET, SPACES_ENDPOINT, SPACES_ACCESS_KEY and SPACES_SECRET_KEY to run this example.")
 		return
 	}
-	mount := func(path string, readOnly bool) godo.SandboxMount {
-		return godo.SandboxMount{
-			Path: path, Bucket: bucket, Endpoint: endpoint, Prefix: os.Getenv("SPACES_PREFIX"),
-			AccessKey: accessKey, SecretKey: secretKey, ReadOnly: readOnly,
-		}
-	}
-
-	if err := demo(context.Background(), mount(roPath, true), mount(rwPath, false)); err != nil {
-		var apiErr *godo.ErrorResponse
-		if errors.As(err, &apiErr) {
-			log.Fatalf("%v\nrequest_id: %s", err, apiErr.RequestID)
-		}
-		log.Fatal(err)
-	}
-}
-
-// demo returns errors instead of exiting, so the deferred cleanup always runs.
-func demo(ctx context.Context, ro, rw godo.SandboxMount) error {
-	c, err := sandbox.NewClient(nil)
-	if err != nil {
-		return err
-	}
+	readOnlyPath := "/workspace/readonly"
+	readWritePath := "/workspace/readwrite"
 	name := fmt.Sprintf("sandbox-example-%d.txt", time.Now().Unix())
 
-	// 1. Create a sandbox with the bucket mounted twice: once read-only, once read-write.
-	fmt.Println("1. create a sandbox with two mounts")
-	sb, err := c.Create(ctx, &sandbox.CreateParams{Mounts: []godo.SandboxMount{ro, rw}})
+	c, err := sandbox.NewClient(nil)
 	if err != nil {
-		return err
+		panic(err)
 	}
-	defer func() {
-		// Best effort: do not leave the file in your bucket if a step failed.
-		sb.Exec.RunShell(ctx, "rm -f "+rwPath+"/"+name, nil)
-		// 6. Delete the sandbox.
-		killed, err := sb.Kill(ctx)
-		if err != nil {
-			log.Println("delete sandbox:", err)
-		}
-		fmt.Println("6. delete the sandbox:", killed)
-	}()
-	fmt.Println("   sandbox", sb.ID())
-	fmt.Println("  ", roPath, " read-only")
-	fmt.Println("  ", rwPath, " read-write")
 
-	// 2. Writing to the read-only mount fails.
-	fmt.Println("2. write to the read-only mount (this should fail)")
-	denied, err := sb.Exec.RunShell(ctx, "echo hello > "+roPath+"/"+name, nil)
+	// 2. Create a sandbox with the bucket mounted twice: once read-only, once
+	// read-write. It is deleted when main returns.
+	sb, err := c.Create(ctx, &sandbox.CreateParams{Mounts: []godo.SandboxMount{
+		{Path: readOnlyPath, Bucket: bucket, Endpoint: endpoint, Prefix: prefix, AccessKey: accessKey, SecretKey: secretKey, ReadOnly: true},
+		{Path: readWritePath, Bucket: bucket, Endpoint: endpoint, Prefix: prefix, AccessKey: accessKey, SecretKey: secretKey, ReadOnly: false},
+	}})
 	if err != nil {
-		return err
+		panic(err)
 	}
-	msg := strings.TrimSpace(denied.Stderr)
-	if msg == "" {
-		msg = strings.TrimSpace(denied.Stdout)
+	defer sb.Kill(ctx)
+	// Also remove the test file from your bucket if a later step fails. This
+	// runs before the sandbox is deleted.
+	defer sb.Exec.RunShell(ctx, "rm -f "+readWritePath+"/"+name, nil)
+	fmt.Println("sandbox", sb.ID())
+	fmt.Println(readOnlyPath, "read-only")
+	fmt.Println(readWritePath, "read-write")
+
+	// 3. Write to the read-only mount. This should fail.
+	denied, err := sb.Exec.RunShell(ctx, "echo hello > "+readOnlyPath+"/"+name, nil)
+	if err != nil {
+		panic(err)
 	}
-	fmt.Printf("   exit %d: %s\n", denied.ExitCode, msg)
+	fmt.Printf("read-only write: exit %d %s\n", denied.ExitCode, strings.TrimSpace(denied.Stderr))
 	if denied.ExitCode == 0 {
-		return errors.New("the write to the read-only mount worked, which it should not")
+		panic("the write to the read-only mount worked, which it should not")
 	}
 
-	// 3. Writing to the read-write mount works.
-	fmt.Println("3. write to the read-write mount (this should work)")
-	if _, err := sb.Exec.RunShell(ctx, "echo hello > "+rwPath+"/"+name, &sandbox.ExecOptions{Check: true}); err != nil {
-		return err
-	}
-	fmt.Println("   wrote", rwPath+"/"+name)
-
-	// 4. List the read-write mount: the file is there.
-	fmt.Println("4. list the read-write mount")
-	listing, err := sb.Exec.RunShell(ctx, "ls -la "+rwPath, &sandbox.ExecOptions{Check: true})
+	// 4. Write to the read-write mount. This should work.
+	_, err = sb.Exec.RunShell(ctx, "echo hello > "+readWritePath+"/"+name, &sandbox.ExecOptions{Check: true})
 	if err != nil {
-		return err
+		panic(err)
 	}
-	for _, line := range strings.Split(strings.TrimRight(listing.Stdout, "\n"), "\n") {
-		fmt.Println("  ", line)
+	fmt.Println("read-write write: wrote", readWritePath+"/"+name)
+
+	// 5. List the read-write mount. The file should be there.
+	listing, err := sb.Exec.RunShell(ctx, "ls -la "+readWritePath, &sandbox.ExecOptions{Check: true})
+	if err != nil {
+		panic(err)
 	}
+	fmt.Print(listing.Stdout)
 	if !strings.Contains(listing.Stdout, name) {
-		return fmt.Errorf("%s is not in the listing", name)
+		panic(name + " is not in the listing")
 	}
 
-	// 5. Delete the file from the read-write mount and check it is gone.
-	fmt.Println("5. delete the file from the read-write mount")
-	if _, err := sb.Exec.RunShell(ctx, "rm "+rwPath+"/"+name, &sandbox.ExecOptions{Check: true}); err != nil {
-		return err
-	}
-	after, err := sb.Exec.RunShell(ctx, "ls "+rwPath, &sandbox.ExecOptions{Check: true})
+	// 6. Delete the file and list again. It should be gone.
+	_, err = sb.Exec.RunShell(ctx, "rm "+readWritePath+"/"+name, &sandbox.ExecOptions{Check: true})
 	if err != nil {
-		return err
+		panic(err)
 	}
-	still := strings.Contains(after.Stdout, name)
-	fmt.Println("   file still listed:", still)
-	if still {
-		return fmt.Errorf("%s is still in the listing", name)
+	after, err := sb.Exec.RunShell(ctx, "ls "+readWritePath, &sandbox.ExecOptions{Check: true})
+	if err != nil {
+		panic(err)
 	}
-	return nil
+	fmt.Println("file still listed:", strings.Contains(after.Stdout, name))
+	if strings.Contains(after.Stdout, name) {
+		panic(name + " is still in the listing")
+	}
 }

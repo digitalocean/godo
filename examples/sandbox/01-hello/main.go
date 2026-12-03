@@ -12,50 +12,35 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log"
 	"strings"
 
-	"github.com/digitalocean/godo"
 	"github.com/digitalocean/godo/sandbox"
 )
 
 func main() {
 	ctx := context.Background()
 
-	c, err := sandbox.NewClient(nil) // reads DIGITALOCEAN_ACCESS_TOKEN
+	// 1. Make a client. It reads DIGITALOCEAN_ACCESS_TOKEN from the environment.
+	c, err := sandbox.NewClient(nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 
-	sb, err := c.Create(ctx, nil) // template "coding-base", size "mars-2vcpu-4gb"
+	// 2. Create a sandbox. It bills while it exists, so delete it when main returns.
+	sb, err := c.Create(ctx, nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
-	// Kill the sandbox when main returns, also after an error.
-	defer func() {
-		if _, err := sb.Kill(ctx); err != nil {
-			log.Println("kill:", err)
-		}
-		fmt.Println("sandbox deleted")
-	}()
+	defer sb.Kill(ctx)
 	fmt.Printf("sandbox %s is %s\n", sb.ID(), sb.State())
 
+	// 3. Run a command and wait for it to finish.
 	res, err := sb.Exec.RunShell(ctx, "echo hello from the sandbox; uname -a", nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	fmt.Println("stdout   :", strings.TrimSpace(res.Stdout))
 	fmt.Println("exit code:", res.ExitCode)
 	fmt.Println("ok       :", res.OK)
-}
-
-// fail logs the error and, for an API error, the request ID to quote in a bug report.
-func fail(err error) {
-	var apiErr *godo.ErrorResponse
-	if errors.As(err, &apiErr) {
-		log.Fatalf("%v\nrequest_id: %s", err, apiErr.RequestID)
-	}
-	log.Fatal(err)
 }

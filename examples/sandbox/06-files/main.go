@@ -11,74 +11,74 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log"
 
-	"github.com/digitalocean/godo"
 	"github.com/digitalocean/godo/sandbox"
 )
 
 func main() {
 	ctx := context.Background()
 
+	// 1. Make a client and a sandbox. The sandbox is deleted when main returns.
 	c, err := sandbox.NewClient(nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	sb, err := c.Create(ctx, nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	defer sb.Kill(ctx)
 
+	// 2. Make a directory.
 	if _, _, err := sb.Files.MakeDir(ctx, "/workspace/demo"); err != nil {
-		fail(err)
+		panic(err)
 	}
+	fmt.Println("mkdir    : /workspace/demo")
+
+	// 3. Write a file.
 	info, err := sb.Files.Write(ctx, "/workspace/demo/hello.txt", []byte("hello files\n"))
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	fmt.Println("write    :", info.Path, info.BytesWritten, "bytes")
 
+	// 4. Read it back.
 	data, err := sb.Files.Read(ctx, "/workspace/demo/hello.txt")
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	fmt.Printf("read     : %q\n", data)
 
+	// 5. Check that it exists.
 	ok, err := sb.Files.Exists(ctx, "/workspace/demo/hello.txt")
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	fmt.Println("exists   :", ok)
 
+	// 6. List the directory.
 	entries, err := sb.Files.List(ctx, "/workspace/demo", nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	for _, e := range entries {
 		fmt.Println("list     :", e.Name, e.Type, e.Size, "bytes")
 	}
 
+	// 7. Move the file to a new name.
 	if _, err := sb.Files.Move(ctx, "/workspace/demo/hello.txt", "/workspace/demo/moved.txt"); err != nil {
-		fail(err)
+		panic(err)
 	}
+	fmt.Println("move     : hello.txt -> moved.txt")
+
+	// 8. Remove it and check that it is gone.
 	if err := sb.Files.Remove(ctx, "/workspace/demo/moved.txt"); err != nil {
-		fail(err)
+		panic(err)
 	}
 	ok, err = sb.Files.Exists(ctx, "/workspace/demo/moved.txt")
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
-	fmt.Println("moved and removed, exists:", ok)
-}
-
-// fail logs the error and, for an API error, the request ID to quote in a bug report.
-func fail(err error) {
-	var apiErr *godo.ErrorResponse
-	if errors.As(err, &apiErr) {
-		log.Fatalf("%v\nrequest_id: %s", err, apiErr.RequestID)
-	}
-	log.Fatal(err)
+	fmt.Println("removed  : exists =", ok)
 }

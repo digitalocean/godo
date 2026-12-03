@@ -11,40 +11,30 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log"
 
-	"github.com/digitalocean/godo"
 	"github.com/digitalocean/godo/sandbox"
 )
 
 func main() {
 	ctx := context.Background()
 
+	// 1. Make a client and a sandbox. The sandbox is deleted when main returns.
 	c, err := sandbox.NewClient(nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	sb, err := c.Create(ctx, nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	defer sb.Kill(ctx)
 
+	// 2. Open a shell on your terminal. It returns when you type exit.
 	fmt.Println("Opening a shell. Try `ls /workspace`, then `exit`.")
 	code, err := sb.Shell(ctx, nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	fmt.Println("shell exit code:", code)
-}
-
-// fail logs the error and, for an API error, the request ID to quote in a bug report.
-func fail(err error) {
-	var apiErr *godo.ErrorResponse
-	if errors.As(err, &apiErr) {
-		log.Fatalf("%v\nrequest_id: %s", err, apiErr.RequestID)
-	}
-	log.Fatal(err)
 }

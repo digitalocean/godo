@@ -11,25 +11,26 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/digitalocean/godo"
 	"github.com/digitalocean/godo/sandbox"
 )
 
 func main() {
 	ctx := context.Background()
 
+	// 1. Make a client.
 	c, err := sandbox.NewClient(nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 
+	// 2. Start three goroutines. Each one makes its own sandbox, runs a command
+	// and deletes the sandbox when its function returns, also after an error.
+	// Each writes only to its own slot, so no lock is needed.
 	start := time.Now()
 	lines := make([]string, 3)
 	errs := make([]error, 3)
@@ -38,39 +39,30 @@ func main() {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			lines[i], errs[i] = work(ctx, c, i+1)
+			sb, err := c.Create(ctx, nil)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			defer sb.Kill(ctx)
+			res, err := sb.Exec.RunShell(ctx, fmt.Sprintf("echo job %d on $(hostname)", i+1), nil)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			lines[i] = sb.ID() + " -> " + strings.TrimSpace(res.Stdout)
 		}()
 	}
+
+	// 3. Wait for all three.
 	wg.Wait()
 
-	for i, line := range lines {
+	// 4. Print the results, or stop on the first error.
+	for i := range lines {
 		if errs[i] != nil {
-			fail(errs[i])
+			panic(errs[i])
 		}
-		fmt.Println(line)
+		fmt.Println(lines[i])
 	}
 	fmt.Printf("done in %.1fs, all sandboxes deleted\n", time.Since(start).Seconds())
-}
-
-// work owns one sandbox. It is deleted when work returns, even on an error.
-func work(ctx context.Context, c *sandbox.Client, n int) (string, error) {
-	sb, err := c.Create(ctx, nil)
-	if err != nil {
-		return "", err
-	}
-	defer sb.Kill(ctx)
-	res, err := sb.Exec.RunShell(ctx, fmt.Sprintf("echo job %d on $(hostname)", n), nil)
-	if err != nil {
-		return "", err
-	}
-	return sb.ID() + " -> " + strings.TrimSpace(res.Stdout), nil
-}
-
-// fail logs the error and, for an API error, the request ID to quote in a bug report.
-func fail(err error) {
-	var apiErr *godo.ErrorResponse
-	if errors.As(err, &apiErr) {
-		log.Fatalf("%v\nrequest_id: %s", err, apiErr.RequestID)
-	}
-	log.Fatal(err)
 }

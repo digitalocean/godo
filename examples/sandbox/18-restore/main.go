@@ -16,70 +16,63 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 
-	"github.com/digitalocean/godo"
 	"github.com/digitalocean/godo/sandbox"
 )
 
 func main() {
 	ctx := context.Background()
 
+	// 1. Make a client.
 	c, err := sandbox.NewClient(nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
+
+	// 2. Create the source sandbox. It is deleted when main returns.
 	source, err := c.Create(ctx, nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	defer source.Kill(ctx)
-	if _, err := source.Exec.RunShell(ctx, "echo 'from the first sandbox' > /workspace/note.txt", &sandbox.ExecOptions{Check: true}); err != nil {
-		fail(err)
-	}
 	fmt.Println("source   :", source.ID())
 
+	// 3. Write a file in it. This is the state the snapshot will keep.
+	_, err = source.Exec.RunShell(ctx, "echo 'from the first sandbox' > /workspace/note.txt", &sandbox.ExecOptions{Check: true})
+	if err != nil {
+		panic(err)
+	}
+
+	// 4. Snapshot it. A snapshot costs storage, so delete it when main returns.
 	name := fmt.Sprintf("example-%d", time.Now().Unix())
 	snap, err := source.CreateSnapshot(ctx, &sandbox.SnapshotParams{Name: name, TTL: "1h"})
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
-	// Always delete the snapshot: it costs storage.
-	defer func() {
-		deleted, err := snap.Delete(ctx)
-		if err != nil {
-			log.Println("delete snapshot:", err)
-		}
-		fmt.Println("deleted  :", deleted)
-	}()
+	defer snap.Delete(ctx)
+
+	// 5. Wait until the snapshot is complete.
 	if err := snap.WaitUntilReady(ctx, nil); err != nil {
-		fail(err)
+		panic(err)
 	}
 	fmt.Println("snapshot :", snap.ID(), snap.State())
 
-	// The snapshot is a copy: the source can go away first.
+	// 6. Start a new sandbox from the snapshot. The snapshot is a copy, so the
+	// source could be deleted first.
 	restored, err := c.Create(ctx, &sandbox.CreateParams{RestoreFromSnapshotID: snap.ID()})
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	defer restored.Kill(ctx)
 	fmt.Println("restored :", restored.ID())
+
+	// 7. The file is already there.
 	note, err := restored.Exec.RunShell(ctx, "cat /workspace/note.txt", &sandbox.ExecOptions{Check: true})
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	fmt.Println("file     :", strings.TrimSpace(note.Stdout))
-}
-
-// fail prints the error with the request ID when the API sent one, then exits.
-func fail(err error) {
-	var apiErr *godo.ErrorResponse
-	if errors.As(err, &apiErr) {
-		log.Fatalf("%v\nrequest_id: %s", err, apiErr.RequestID)
-	}
-	log.Fatal(err)
 }

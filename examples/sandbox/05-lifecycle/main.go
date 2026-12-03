@@ -12,9 +12,7 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log"
 
 	"github.com/digitalocean/godo"
 	"github.com/digitalocean/godo/sandbox"
@@ -23,29 +21,27 @@ import (
 func main() {
 	ctx := context.Background()
 
-	c, err := sandbox.NewClient(nil) // reads DIGITALOCEAN_ACCESS_TOKEN
+	// 1. Make a client.
+	c, err := sandbox.NewClient(nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 
-	sb, err := c.Create(ctx, nil) // coding-base, mars-2vcpu-4gb
+	// 2. Create a sandbox. Kill is safe to call twice, so the defer also covers
+	// a failure before step 8.
+	sb, err := c.Create(ctx, nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
+	defer sb.Kill(ctx)
 	id := sb.ID()
-	deleted := false
-	defer func() {
-		if !deleted {
-			sb.Kill(ctx)
-		}
-	}()
 	fmt.Println("created   :", id, sb.State())
 
-	// List walks every page of your sandboxes. Filter by state with ListParams.
+	// 3. List: walk every page of your running sandboxes and look for this one.
 	found := false
 	for s, err := range c.List(&sandbox.ListParams{State: godo.SandboxStateRunning}).All(ctx) {
 		if err != nil {
-			fail(err)
+			panic(err)
 		}
 		if s.ID() == id {
 			found = true
@@ -53,51 +49,43 @@ func main() {
 	}
 	fmt.Println("in list   :", found)
 
+	// 4. Get: fetch it again by id.
 	got, err := c.Get(ctx, id)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	fmt.Println("get       :", got.State())
 
+	// 5. Pause: stop it without deleting it.
 	if err := sb.Pause(ctx); err != nil {
-		fail(err)
+		panic(err)
 	}
 	running, err := sb.IsRunning(ctx)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	fmt.Println("paused    :", sb.State(), "is running:", running)
 
+	// 6. Resume: start it again.
 	if err := sb.Resume(ctx); err != nil {
-		fail(err)
+		panic(err)
 	}
 	fmt.Println("resumed   :", sb.State())
 
-	// Connect fetches by id and resumes the sandbox if it is paused.
+	// 7. Connect: fetch by id and resume if it is paused.
 	other, err := c.Connect(ctx, id)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	fmt.Println("connect   :", other.State())
 
+	// 8. Kill: delete it, then check that the API no longer knows it.
 	if _, err := sb.Kill(ctx); err != nil {
-		fail(err)
+		panic(err)
 	}
-	deleted = true
-	if _, err := c.Get(ctx, id); sandbox.IsNotFound(err) {
-		var apiErr *godo.ErrorResponse
-		errors.As(err, &apiErr)
-		fmt.Printf("deleted   : %s is gone (request_id=%s)\n", id, apiErr.RequestID)
-	} else {
-		fail(fmt.Errorf("sandbox %s still exists: %v", id, err))
+	_, err = c.Get(ctx, id)
+	if !sandbox.IsNotFound(err) {
+		panic(fmt.Sprintf("sandbox %s still exists: %v", id, err))
 	}
-}
-
-// fail logs the error and, for an API error, the request ID to quote in a bug report.
-func fail(err error) {
-	var apiErr *godo.ErrorResponse
-	if errors.As(err, &apiErr) {
-		log.Fatalf("%v\nrequest_id: %s", err, apiErr.RequestID)
-	}
-	log.Fatal(err)
+	fmt.Println("deleted   :", id, "is gone")
 }

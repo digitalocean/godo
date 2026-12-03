@@ -17,36 +17,43 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log"
 	"strings"
 
-	"github.com/digitalocean/godo"
 	"github.com/digitalocean/godo/sandbox"
 )
 
 func main() {
 	ctx := context.Background()
 
+	// 1. Make a client.
 	c, err := sandbox.NewClient(nil)
 	if err != nil {
-		fail(err)
-	}
-	source, err := c.Create(ctx, nil)
-	if err != nil {
-		fail(err)
-	}
-	defer source.Kill(ctx)
-	if _, err := source.Exec.RunShell(ctx, "echo 'written before the fork' > /workspace/note.txt", &sandbox.ExecOptions{Check: true}); err != nil {
-		fail(err)
+		panic(err)
 	}
 
+	// 2. Create the source sandbox. It is deleted when main returns.
+	source, err := c.Create(ctx, nil)
+	if err != nil {
+		panic(err)
+	}
+	defer source.Kill(ctx)
+
+	// 3. Write a file in it. Every fork should start with this file.
+	_, err = source.Exec.RunShell(ctx, "echo 'written before the fork' > /workspace/note.txt", &sandbox.ExecOptions{Check: true})
+	if err != nil {
+		panic(err)
+	}
+
+	// 4. Fork it twice. The forks share one snapshot.
 	forks, err := source.Fork(ctx, 2)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
-	var snapshotID string
+
+	// 5. Delete the forks and the snapshot when main returns. A fork that did
+	// not start has no sandbox. The snapshot costs storage, so delete it too.
+	snapshotID := ""
 	for _, f := range forks {
 		if f.Sandbox != nil {
 			defer f.Sandbox.Kill(ctx)
@@ -55,17 +62,11 @@ func main() {
 			snapshotID = f.SnapshotID
 		}
 	}
-	// Always delete the snapshot: it costs storage.
 	if snapshotID != "" {
-		defer func() {
-			deleted, err := c.DeleteSnapshot(ctx, snapshotID)
-			if err != nil {
-				log.Println("delete snapshot:", err)
-			}
-			fmt.Println("deleted  : snapshot", deleted)
-		}()
+		defer c.DeleteSnapshot(ctx, snapshotID)
 	}
 
+	// 6. Check each fork: it should hold the file. Check Err first.
 	for i, f := range forks {
 		if f.Err != nil {
 			fmt.Printf("fork %d   : did not start: %v\n", i, f.Err)
@@ -73,18 +74,9 @@ func main() {
 		}
 		note, err := f.Sandbox.Exec.RunShell(ctx, "cat /workspace/note.txt", &sandbox.ExecOptions{Check: true})
 		if err != nil {
-			fail(err)
+			panic(err)
 		}
 		fmt.Printf("fork %d   : %s  note: %s\n", i, f.Sandbox.ID(), strings.TrimSpace(note.Stdout))
 	}
 	fmt.Println("snapshot :", snapshotID, "(shared by the forks)")
-}
-
-// fail prints the error with the request ID when the API sent one, then exits.
-func fail(err error) {
-	var apiErr *godo.ErrorResponse
-	if errors.As(err, &apiErr) {
-		log.Fatalf("%v\nrequest_id: %s", err, apiErr.RequestID)
-	}
-	log.Fatal(err)
 }

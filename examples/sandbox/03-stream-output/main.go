@@ -13,52 +13,50 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log"
 	"os"
 	"strings"
 
-	"github.com/digitalocean/godo"
 	"github.com/digitalocean/godo/sandbox"
 )
 
 func main() {
 	ctx := context.Background()
 
+	// 1. Make a client and a sandbox. The sandbox is deleted when main returns.
 	c, err := sandbox.NewClient(nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	sb, err := c.Create(ctx, nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	defer sb.Kill(ctx)
 
-	// 1. Callbacks get each chunk of text as it arrives.
+	// 2. Callbacks: each chunk of output is passed to you as it arrives.
 	fmt.Println("-- OnStdout callback")
 	res, err := sb.Exec.RunShell(ctx, "for i in 1 2 3; do echo tick $i; sleep 1; done", &sandbox.ExecOptions{
 		OnStdout: func(text string) { fmt.Println("  got:", strings.TrimRight(text, "\n")) },
 		OnStderr: func(text string) { fmt.Fprintln(os.Stderr, "  err:", strings.TrimRight(text, "\n")) },
 	})
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	fmt.Println("exit code:", res.ExitCode)
 
-	// 2. A session gives you every event. Range over it, then it is finished.
+	// 3. A session: start a command and range over every event until it exits.
 	fmt.Println("-- Exec.Start events")
 	keep := false
 	session, err := sb.Exec.Start(ctx, []string{"bash", "-c", "echo out; echo err >&2; exit 2"},
 		&sandbox.ExecStartOptions{KeepStdinOpen: &keep})
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	defer session.Close()
 	for ev, err := range session.Events(ctx) {
 		if err != nil {
-			fail(err)
+			panic(err)
 		}
 		switch ev.Type {
 		case sandbox.EventStarted:
@@ -69,13 +67,4 @@ func main() {
 			fmt.Printf("  exit %d (%d ms)\n", ev.ExitCode, ev.DurationMS)
 		}
 	}
-}
-
-// fail logs the error and, for an API error, the request ID to quote in a bug report.
-func fail(err error) {
-	var apiErr *godo.ErrorResponse
-	if errors.As(err, &apiErr) {
-		log.Fatalf("%v\nrequest_id: %s", err, apiErr.RequestID)
-	}
-	log.Fatal(err)
 }

@@ -7,8 +7,8 @@
 // You should see your custom templates (the built-in coding-base is not
 // listed). With TEMPLATE_IMAGE set, the program builds a template (a few
 // minutes), prints its record and builds, runs one command in a sandbox made
-// from it, starts and waits for a second build with Update, then deletes the sandbox and the
-// template.
+// from it, starts and waits for a second build with Update, then deletes the
+// sandbox and the template.
 //
 // The godo SDK has no Image helpers (Image.coding(), Image.named(...)): a
 // template is always built from a TEMPLATE_IMAGE reference.
@@ -19,122 +19,103 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log"
 	"os"
 	"strings"
 	"time"
 
-	"github.com/digitalocean/godo"
 	"github.com/digitalocean/godo/sandbox"
 )
 
 func main() {
 	ctx := context.Background()
 
+	// 1. Make a client.
 	c, err := sandbox.NewClient(nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 
+	// 2. List your custom templates.
 	n := 0
 	for t, err := range c.ListTemplates(nil).All(ctx) {
 		if err != nil {
-			fail(err)
+			panic(err)
 		}
 		n++
 		fmt.Println(" ", t.ID(), t.Name(), t.Status())
 	}
 	fmt.Printf("%d custom template(s)\n", n)
 
+	// 3. Stop here unless you gave an image to build from.
 	image := os.Getenv("TEMPLATE_IMAGE")
 	if image == "" {
 		fmt.Println("\nTo build a template, set TEMPLATE_IMAGE=<registry/repository:tag> and run again.")
 		return
 	}
 
+	// 4. Create a template. This starts a build. Delete the template when main
+	// returns.
 	t, err := c.CreateTemplate(ctx, &sandbox.TemplateParams{
 		Name:         fmt.Sprintf("example-%d", time.Now().Unix()),
 		SourceOCIRef: image,
 	})
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
-	// Always delete the template.
-	defer func() {
-		deleted, err := t.Delete(ctx)
-		if err != nil {
-			log.Println("delete template:", err)
-		}
-		fmt.Println("template deleted:", deleted)
-	}()
+	defer t.Delete(ctx)
 	fmt.Println("\nbuilding:", t.ID(), t.Status())
 
+	// 5. Wait for the build to finish.
 	if err := t.WaitUntilReady(ctx, &sandbox.WaitOptions{Timeout: 8 * time.Minute}); err != nil {
-		fail(err)
+		panic(err)
 	}
 	fmt.Println("ready   :", t.Status())
 
+	// 6. Get the template again by id.
 	got, err := c.GetTemplate(ctx, t.ID())
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	fmt.Println("get     :", got.Name(), got.Status())
 
-	// Builds lists every build of the template; Build fetches one. A failed
-	// build has its error in Error.
-	showBuilds(ctx, t)
+	// 7. Read its builds. A failed build has its message in Error.
+	firstBuild := ""
+	for b, err := range t.Builds(0).All(ctx) {
+		if err != nil {
+			panic(err)
+		}
+		if firstBuild == "" {
+			firstBuild = b.ID
+		}
+		fmt.Println("build   :", b.ID, b.Status, b.Error)
+	}
+	build, err := t.Build(ctx, firstBuild)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println("build get:", build.ID, build.Status, build.CreatedAt.Format(time.RFC3339))
 
+	// 8. Start a sandbox from the template and run a command in it.
 	sb, err := c.Create(ctx, &sandbox.CreateParams{Template: t.Name()})
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	defer sb.Kill(ctx)
 	res, err := sb.Exec.RunShell(ctx, "echo built from my image", nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	fmt.Println("from it :", strings.TrimSpace(res.Stdout))
 
-	// Update starts a new build. A template with an active build cannot be
-	// deleted (400), so wait for it too.
+	// 9. Update starts a new build. A template with an active build cannot be
+	// deleted, so wait for this one to finish too.
 	if err := t.Update(ctx, &sandbox.TemplateUpdate{SourceOCIRef: image}); err != nil {
-		fail(err)
+		panic(err)
 	}
 	fmt.Println("update  :", t.Status())
-	showBuilds(ctx, t)
 	if err := t.WaitUntilReady(ctx, &sandbox.WaitOptions{Timeout: 8 * time.Minute}); err != nil {
-		fail(err)
+		panic(err)
 	}
 	fmt.Println("rebuilt :", t.Status())
-}
-
-func showBuilds(ctx context.Context, t *sandbox.Template) {
-	var first string
-	for b, err := range t.Builds(0).All(ctx) {
-		if err != nil {
-			fail(err)
-		}
-		if first == "" {
-			first = b.ID
-		}
-		fmt.Println("build   :", b.ID, b.Status, b.Error)
-	}
-	if first != "" {
-		b, err := t.Build(ctx, first)
-		if err != nil {
-			fail(err)
-		}
-		fmt.Println("build get:", b.ID, b.Status, b.CreatedAt.Format(time.RFC3339))
-	}
-}
-
-// fail logs the error and, for an API error, the request ID to quote in a bug report.
-func fail(err error) {
-	var apiErr *godo.ErrorResponse
-	if errors.As(err, &apiErr) {
-		log.Fatalf("%v\nrequest_id: %s", err, apiErr.RequestID)
-	}
-	log.Fatal(err)
 }

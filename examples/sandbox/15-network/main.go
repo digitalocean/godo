@@ -18,73 +18,65 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log"
 	"strings"
 
-	"github.com/digitalocean/godo"
 	"github.com/digitalocean/godo/sandbox"
 )
-
-// probe is an outbound request with a short timeout. It prints "ok" or "blocked".
-const probe = "curl -sS -m 8 -o /dev/null https://example.com && echo ok || echo blocked"
 
 func main() {
 	ctx := context.Background()
 
+	// 1. Make a client.
 	c, err := sandbox.NewClient(nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 
-	// 1. No internet. Pass AllowInternetAccess, not an egress list.
+	// 2. Create a sandbox with no internet. Pass AllowInternetAccess, not an
+	// egress list. It is deleted when main returns.
 	offline := false
 	closed, err := c.Create(ctx, &sandbox.CreateParams{AllowInternetAccess: &offline})
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	defer closed.Kill(ctx)
 
+	// 3. Exec still works without internet.
 	r, err := closed.Exec.RunShell(ctx, "echo exec still works", nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	fmt.Println("offline exec    :", strings.TrimSpace(r.Stdout))
-	r, err = closed.Exec.RunShell(ctx, probe, nil)
+
+	// 4. An outbound request fails. It prints "ok" or "blocked".
+	r, err = closed.Exec.RunShell(ctx, "curl -sS -m 8 -o /dev/null https://example.com && echo ok || echo blocked", nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	fmt.Println("offline request :", strings.TrimSpace(r.Stdout))
 
-	// 2. The default sandbox is open. EnvVars are set when you create it and the
-	// API never returns them, so use them for secrets.
+	// 5. Create a default sandbox. It is open. EnvVars are set when you create
+	// it and the API never returns them, so use them for secrets.
 	open, err := c.Create(ctx, &sandbox.CreateParams{
 		EnvVars: map[string]string{"API_KEY": "s3cret-value"},
 	})
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	defer open.Kill(ctx)
 
-	r, err = open.Exec.RunShell(ctx, probe, nil)
+	// 6. The same request works here.
+	r, err = open.Exec.RunShell(ctx, "curl -sS -m 8 -o /dev/null https://example.com && echo ok || echo blocked", nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	fmt.Println("default request :", strings.TrimSpace(r.Stdout))
 
+	// 7. Read the secret from inside the sandbox.
 	r, err = open.Exec.RunShell(ctx, `echo "API_KEY is $API_KEY inside the sandbox"`, nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	fmt.Println("env var         :", strings.TrimSpace(r.Stdout))
-}
-
-// fail logs the error and, for an API error, the request ID to quote in a bug report.
-func fail(err error) {
-	var apiErr *godo.ErrorResponse
-	if errors.As(err, &apiErr) {
-		log.Fatalf("%v\nrequest_id: %s", err, apiErr.RequestID)
-	}
-	log.Fatal(err)
 }

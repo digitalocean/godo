@@ -12,74 +12,63 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log"
 	"time"
 
-	"github.com/digitalocean/godo"
 	"github.com/digitalocean/godo/sandbox"
 )
 
 func main() {
 	ctx := context.Background()
 
+	// 1. Make a client and a sandbox. The sandbox is deleted when main returns.
 	c, err := sandbox.NewClient(nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	sb, err := c.Create(ctx, nil)
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	defer sb.Kill(ctx)
 
-	if _, err := sb.Exec.RunShell(ctx, "echo saved state > /tmp/state.txt", &sandbox.ExecOptions{Check: true}); err != nil {
-		fail(err)
+	// 2. Change something, so the snapshot has state worth saving.
+	_, err = sb.Exec.RunShell(ctx, "echo saved state > /tmp/state.txt", &sandbox.ExecOptions{Check: true})
+	if err != nil {
+		panic(err)
 	}
 
-	// Snapshot names are 1 to 63 lowercase letters, digits and hyphens. Make yours unique.
+	// 3. Take a snapshot. Names are 1 to 63 lowercase letters, digits and
+	// hyphens, so add the time to make it unique. A snapshot costs storage, so
+	// delete it when main returns.
 	name := fmt.Sprintf("example-%d", time.Now().Unix())
 	snap, err := sb.CreateSnapshot(ctx, &sandbox.SnapshotParams{Name: name, TTL: "1h"})
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
-	// Always delete the snapshot: it costs storage.
-	defer func() {
-		deleted, err := snap.Delete(ctx)
-		if err != nil {
-			log.Println("delete snapshot:", err)
-		}
-		fmt.Println("deleted :", deleted)
-	}()
+	defer snap.Delete(ctx)
 	fmt.Println("created :", snap.ID(), snap.State())
 
-	if err := snap.WaitUntilReady(ctx, nil); err != nil { // polls until complete
-		fail(err)
+	// 4. Wait until the snapshot is complete.
+	if err := snap.WaitUntilReady(ctx, nil); err != nil {
+		panic(err)
 	}
 	fmt.Println("ready   :", snap.State())
 
+	// 5. Get it again by id.
 	again, err := c.GetSnapshot(ctx, snap.ID())
 	if err != nil {
-		fail(err)
+		panic(err)
 	}
 	fmt.Println("get     :", again.Name(), again.State())
 
+	// 6. List the snapshots of this sandbox.
 	var names []string
 	for s, err := range c.ListSnapshots(&sandbox.ListSnapshotsParams{SandboxID: sb.ID()}).All(ctx) {
 		if err != nil {
-			fail(err)
+			panic(err)
 		}
 		names = append(names, s.Name())
 	}
 	fmt.Println("list    :", names)
-}
-
-// fail logs the error and, for an API error, the request ID to quote in a bug report.
-func fail(err error) {
-	var apiErr *godo.ErrorResponse
-	if errors.As(err, &apiErr) {
-		log.Fatalf("%v\nrequest_id: %s", err, apiErr.RequestID)
-	}
-	log.Fatal(err)
 }

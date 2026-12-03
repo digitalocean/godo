@@ -48,7 +48,7 @@ Run each from the repository root, for example `go run ./examples/sandbox/01-hel
 | [`21-fork`](21-fork/main.go) | `Fork`: start copies of a sandbox from its current state |
 | [`22-mounts`](22-mounts/main.go) | `Mounts`: a Spaces or S3 bucket mounted with FUSE (needs a bucket and keys) |
 
-Every program that creates something deletes it at the end with `defer`. A failed call goes through `fail`, which logs the error and the request id and exits; `log.Fatal` skips deferred calls, so after a failure a sandbox can stay behind (see Cost and cleanup).
+Every program that creates something deletes it at the end with `defer`. Each program is one `main` function with no helpers. A failed call is a plain `panic(err)`: panic runs the deferred cleanups, so sandboxes and snapshots are still deleted, and the error text of an API error already includes the request id. `09-errors` shows how to unwrap `*godo.ErrorResponse` to read the status and `RequestID` yourself.
 
 ## 1. Hello
 
@@ -307,7 +307,7 @@ Mounts a Spaces or S3 bucket with FUSE before create returns. Up to 8. The examp
 
 ## Cost and cleanup
 
-Sandboxes bill while they exist, including paused ones. All programs delete what they create with `defer`. The programs call `log.Fatal` on an API error, and that exits without running deferred calls, so a failed run can leave a sandbox behind, as can a hard kill. If that happens, a sandbox can stay behind: run `go run ./examples/sandbox/11-cleanup` to see your old sandboxes and `DELETE=1` to remove them.
+Sandboxes bill while they exist, including paused ones. All programs delete what they create with `defer`. The programs panic on an API error, which still runs the deferred deletes, but a hard kill (or Ctrl+C) can leave a sandbox behind. If that happens, run `go run ./examples/sandbox/11-cleanup` to see your old sandboxes and `DELETE=1` to remove them.
 
 ## Environment variables
 
