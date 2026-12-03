@@ -97,6 +97,45 @@ func TestCreateDefaultsAndOptions(t *testing.T) {
 	}
 }
 
+func TestCreateRestoreAndNetwork(t *testing.T) {
+	a, c := newAPI(t)
+	a.handlers["POST /v2/sandboxes"] = reply(201, `{"sandbox":`+raw("sb-1", godo.SandboxStateRunning)+`}`)
+	ctx := context.Background()
+
+	if _, err := c.Create(ctx, &sandbox.CreateParams{
+		RestoreFromSnapshotID: "snap-1",
+		Network:               &godo.SandboxNetwork{AllowHosts: []string{"api.github.com"}, AllowIPs: []string{"203.0.113.10"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := a.bodies[0]
+	if got["restore_from_snapshot_id"] != "snap-1" {
+		t.Errorf("restore id not sent: %+v", got)
+	}
+	if got["template"] != "coding-base" || got["size_slug"] != "mars-2vcpu-4gb" {
+		t.Errorf("defaults not sent when restoring: %+v", got)
+	}
+	net, _ := got["network"].(map[string]any)
+	if hosts, _ := net["allow_hosts"].([]any); len(hosts) != 1 || hosts[0] != "api.github.com" {
+		t.Errorf("network not sent: %+v", got)
+	}
+
+	off := false
+	for name, p := range map[string]*sandbox.CreateParams{
+		"restore with env": {RestoreFromSnapshotID: "s", EnvVars: map[string]string{"A": "1"}},
+		"empty network":    {Network: &godo.SandboxNetwork{}},
+		"network no inet":  {Network: &godo.SandboxNetwork{AllowHosts: []string{"a.com"}}, AllowInternetAccess: &off},
+	} {
+		n := len(a.bodies)
+		if _, err := c.Create(ctx, p); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+		if len(a.bodies) != n {
+			t.Errorf("%s: a request was sent", name)
+		}
+	}
+}
+
 func TestCreateRejectsBlankTemplate(t *testing.T) {
 	_, c := newAPI(t)
 	if _, err := c.Create(context.Background(), &sandbox.CreateParams{Template: "  "}); err == nil {
