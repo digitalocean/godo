@@ -574,6 +574,43 @@ func TestMicroVMs_Create_EgressPolicy(t *testing.T) {
 	}
 }
 
+func TestMicroVMs_Create_EntrypointCommand(t *testing.T) {
+	setup()
+	defer teardown()
+
+	createRequest := &MicroVMCreateRequest{
+		Name:       "custom-pid1",
+		Source:     &MicroVMSource{OCIRef: "docker.io/library/nginx:1.27"},
+		Entrypoint: []string{"/bin/sh", "-c"},
+		Command:    []string{"exec nginx -g 'daemon off;'"},
+	}
+
+	mux.HandleFunc("/v2/microvms", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPost)
+
+		expected := map[string]interface{}{
+			"name":       "custom-pid1",
+			"source":     map[string]interface{}{"oci_ref": "docker.io/library/nginx:1.27"},
+			"entrypoint": []interface{}{"/bin/sh", "-c"},
+			"command":    []interface{}{"exec nginx -g 'daemon off;'"},
+		}
+
+		var got map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		if !reflect.DeepEqual(got, expected) {
+			t.Errorf("Create body\n got=%#v\nwant=%#v", got, expected)
+		}
+
+		fmt.Fprint(w, `{"microvm": {"id": "ddd-444"}}`)
+	})
+
+	if _, _, err := client.MicroVMs.Create(ctx, createRequest); err != nil {
+		t.Fatalf("MicroVMs.Create returned error: %v", err)
+	}
+}
+
 func TestMicroVMs_Create_FromCheckpoint(t *testing.T) {
 	setup()
 	defer teardown()
