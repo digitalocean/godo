@@ -1,5 +1,9 @@
 # Change Log
 
+## [1.250.0] - 2026-12-03
+
+- #1263 - @schakraborty-do - microvms: add entrypoint and command create overrides
+
 ## [1.249.0] - 2026-12-01
 
 - #1221 - @anup-deka - Fix path injection
