@@ -81,6 +81,10 @@ type CreateParams struct {
 	// team. Size must match the snapshot's source sandbox (set it if the source
 	// did not use the default) and EnvVars must be empty.
 	RestoreFromSnapshotID string
+	// Mounts are Spaces/S3 FUSE mounts attached before Create returns. At most
+	// 8, and they cannot be combined with RestoreFromSnapshotID. Each Path must
+	// be a plain absolute path below /workspace. The keys are never returned.
+	Mounts []godo.SandboxMount
 	// Network sets egress allow lists and an optional customer VPC at create
 	// time. It needs at least one of AllowHosts, AllowIPs or VPCUUID, and it
 	// cannot be combined with AllowInternetAccess false.
@@ -108,6 +112,14 @@ func (c *Client) Create(ctx context.Context, params *CreateParams) (*Sandbox, er
 	if size == "" {
 		size = DefaultSize
 	}
+	if len(params.Mounts) > 0 {
+		if restore {
+			return nil, errors.New("sandbox: Mounts cannot be combined with RestoreFromSnapshotID")
+		}
+		if err := checkMounts(params.Mounts); err != nil {
+			return nil, err
+		}
+	}
 	if n := params.Network; n != nil {
 		if len(n.AllowHosts) == 0 && len(n.AllowIPs) == 0 && n.VPCUUID == "" {
 			return nil, errors.New("sandbox: Network needs at least one of AllowHosts, AllowIPs or VPCUUID")
@@ -122,6 +134,7 @@ func (c *Client) Create(ctx context.Context, params *CreateParams) (*Sandbox, er
 		AllowInternetAccess:   params.AllowInternetAccess,
 		EnvVars:               params.EnvVars,
 		RestoreFromSnapshotID: params.RestoreFromSnapshotID,
+		Mounts:                params.Mounts,
 		Network:               params.Network,
 	})
 	if err != nil {
@@ -250,4 +263,27 @@ func (p *Paginator) All(ctx context.Context) iter.Seq2[*Sandbox, error] {
 			}
 		}
 	}
+}
+
+// checkMounts rejects a mount the API would refuse, before any request is sent.
+func checkMounts(mounts []godo.SandboxMount) error {
+	if len(mounts) > 8 {
+		return errors.New("sandbox: at most 8 Mounts")
+	}
+	for i, m := range mounts {
+		where := fmt.Sprintf("sandbox: Mounts[%d]", i)
+		if !strings.HasPrefix(m.Path, "/workspace/") || strings.Contains(m.Path, "..") {
+			return fmt.Errorf("%s: Path must be a plain absolute path below /workspace", where)
+		}
+		if strings.TrimSpace(m.Bucket) == "" || strings.Contains(m.Bucket, "/") {
+			return fmt.Errorf("%s: Bucket must be a bucket name only", where)
+		}
+		if !strings.HasPrefix(m.Endpoint, "https://") {
+			return fmt.Errorf("%s: Endpoint must be an https:// URL", where)
+		}
+		if m.AccessKey == "" || m.SecretKey == "" {
+			return fmt.Errorf("%s: AccessKey and SecretKey are required", where)
+		}
+	}
+	return nil
 }

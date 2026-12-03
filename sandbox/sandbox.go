@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -71,6 +72,67 @@ func (s *Sandbox) Pause(ctx context.Context) error {
 	}
 	s.Info = *info
 	return nil
+}
+
+// Rollback restores the sandbox to one of its own COMPLETE snapshots. It keeps
+// its ID and is running when this returns. Running commands end and in-flight
+// file transfers are cancelled. A sandbox with a workspace cannot be rolled back.
+func (s *Sandbox) Rollback(ctx context.Context, snapshotID string) error {
+	info, _, err := s.client.API.Sandboxes.Rollback(ctx, s.Info.ID, snapshotID)
+	if err != nil {
+		return err
+	}
+	s.Info = *info
+	return nil
+}
+
+// ForkResult is the outcome of one fork: a running Sandbox, or the Err that
+// stopped it from starting.
+type ForkResult struct {
+	Sandbox *Sandbox
+	Err     error
+	// SnapshotID is the snapshot the fork started from. You own it: delete it
+	// when you no longer need it, it counts against your snapshot quota.
+	SnapshotID string
+}
+
+// ForkError is the Err of a fork that did not start.
+type ForkError struct {
+	ID      string
+	Message string
+}
+
+func (e *ForkError) Error() string { return "sandbox: fork failed: " + e.Message + " (" + e.ID + ")" }
+
+// Fork starts count (1 to 4) new sandboxes from the current state of this one,
+// which must be running or paused. The results come back in order; check each
+// Err, because a fork can fail while the others start. Retrying creates new
+// forks.
+func (s *Sandbox) Fork(ctx context.Context, count int) ([]ForkResult, error) {
+	res, _, err := s.client.API.Sandboxes.Fork(ctx, s.Info.ID, count)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ForkResult, 0, len(res.Forks))
+	for _, f := range res.Forks {
+		switch {
+		case f.Sandbox != nil:
+			info := godo.Sandbox{
+				ID:                     f.Sandbox.ID,
+				Template:               s.Info.Template,
+				State:                  f.Sandbox.State,
+				SizeSlug:               f.Sandbox.SizeSlug,
+				CreatedAt:              f.Sandbox.CreatedAt,
+				RestoredFromSnapshotID: f.Sandbox.SnapshotID,
+			}
+			out = append(out, ForkResult{Sandbox: newSandbox(s.client, info), SnapshotID: f.Sandbox.SnapshotID})
+		case f.Error != nil:
+			out = append(out, ForkResult{Err: &ForkError{ID: f.Error.ID, Message: f.Error.Message}})
+		default:
+			out = append(out, ForkResult{Err: errors.New("sandbox: fork result has neither a sandbox nor an error")})
+		}
+	}
+	return out, nil
 }
 
 // Resume resumes a paused sandbox.
