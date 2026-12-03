@@ -271,7 +271,7 @@ sb, err := c.Create(ctx, &sandbox.CreateParams{
 err := sb.Rollback(ctx, snap.ID())
 ```
 
-Restores the sandbox to one of its own `COMPLETE` snapshots. It keeps its ID and is running when the call returns; the boot disk and memory come from the snapshot and the environment variables are the current ones. Running commands end and in-flight file transfers are cancelled. The snapshot must be from this sandbox, and a sandbox with a workspace cannot be rolled back. The example changes a file, rolls back and shows the original again.
+Restores the sandbox to one of its own `COMPLETE` snapshots. It keeps its ID and is running when the call returns; the boot disk and memory come from the snapshot and the environment variables are the current ones. Running commands end and in-flight file transfers are cancelled. The snapshot must be from this sandbox, and a sandbox with a workspace cannot be rolled back. The example runs eight steps: create a sandbox, snapshot it, edit one file, delete another and add a third, check those changes are there, roll back, check they are gone, then delete the snapshot and the sandbox. It stops with an error if a check fails.
 
 ## 21. Fork
 
