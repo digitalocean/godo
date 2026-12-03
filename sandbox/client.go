@@ -90,6 +90,14 @@ type CreateParams struct {
 	// Secrets are credentials as environment variables, like EnvVars. A Secret
 	// bound to hosts is refused.
 	Secrets map[string]Secret
+	// RestoreFromSnapshotID starts the sandbox from a COMPLETE snapshot of your
+	// team. Size must match the snapshot's source sandbox (set it if the source
+	// did not use the default) and EnvVars must be empty.
+	RestoreFromSnapshotID string
+	// Network sets egress allow lists and an optional customer VPC at create
+	// time. It needs at least one of AllowHosts, AllowIPs or VPCUUID, and it
+	// cannot be combined with AllowInternetAccess false.
+	Network *godo.SandboxNetwork
 }
 
 // Create creates a sandbox. It returns once the sandbox is running. A nil
@@ -136,6 +144,11 @@ func (c *Client) Create(ctx context.Context, params *CreateParams) (*Sandbox, er
 			envVars[k] = v
 		}
 	}
+	restore := params.RestoreFromSnapshotID != ""
+	if restore && len(envVars) > 0 {
+		return nil, errors.New("sandbox: EnvVars must be empty when restoring: the snapshot keeps its environment")
+	}
+	// The API still wants a template when restoring.
 	if template == "" {
 		template = DefaultTemplate
 	}
@@ -145,11 +158,21 @@ func (c *Client) Create(ctx context.Context, params *CreateParams) (*Sandbox, er
 	if size == "" {
 		size = DefaultSize
 	}
+	if n := params.Network; n != nil {
+		if len(n.AllowHosts) == 0 && len(n.AllowIPs) == 0 && n.VPCUUID == "" {
+			return nil, errors.New("sandbox: Network needs at least one of AllowHosts, AllowIPs or VPCUUID")
+		}
+		if allowInternet != nil && !*allowInternet {
+			return nil, errors.New("sandbox: no internet access (AllowInternetAccess false or Egress none) cannot be combined with Network")
+		}
+	}
 	info, _, err := c.API.Sandboxes.Create(ctx, &godo.SandboxCreateRequest{
-		Template:            template,
-		SizeSlug:            size,
-		AllowInternetAccess: allowInternet,
-		EnvVars:             envVars,
+		Template:              template,
+		SizeSlug:              size,
+		AllowInternetAccess:   allowInternet,
+		EnvVars:               envVars,
+		RestoreFromSnapshotID: params.RestoreFromSnapshotID,
+		Network:               params.Network,
 	})
 	if err != nil {
 		return nil, err
