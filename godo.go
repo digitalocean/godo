@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/digitalocean/godo/internal/agents"
 	"github.com/google/go-querystring/query"
 	"github.com/hashicorp/go-retryablehttp"
 	"golang.org/x/oauth2"
@@ -21,10 +22,12 @@ import (
 )
 
 const (
-	libraryVersion = "1.215.0"
+	libraryVersion = "1.250.0"
 	defaultBaseURL = "https://api.digitalocean.com/"
 	userAgent      = "godo/" + libraryVersion
 	mediaType      = "application/json"
+
+	agentUserAgentToken = "Agent/"
 
 	headerRateLimit             = "RateLimit-Limit"
 	headerRateRemaining         = "RateLimit-Remaining"
@@ -74,6 +77,7 @@ type Client struct {
 	Functions           FunctionsService
 	Images              ImagesService
 	ImageActions        ImageActionsService
+	Insights            InsightsService
 	Invoices            InvoicesService
 	Keys                KeysService
 	Kubernetes          KubernetesService
@@ -104,11 +108,14 @@ type Client struct {
 	VPCs                VPCsService
 	Routes              RoutesService
 	PartnerAttachment   PartnerAttachmentService
-	GradientAI          GradientAIService
+	AgentPlatform       AgentPlatformService
+	ActionGateway       *ActionGatewayService
 	HostedAgents        HostedAgentsService
 	HostedAgentTriggers HostedAgentTriggersService
+	ADS                 ADSService
 	DedicatedInference  DedicatedInferenceService
 	BatchInference      BatchInferenceService
+	Signals             SignalsService
 	BYOIPPrefixes       BYOIPPrefixesService
 
 	// Serverless Inference resources at https://inference.do-ai.run.
@@ -119,6 +126,8 @@ type Client struct {
 	Models           *ModelService
 	Responses        *ResponseService
 	AsyncInvocations *AsyncInvocationService
+	Audio            *AudioService
+	Video            *VideoService
 	// Optional function called after every successful request made to the DO APIs
 	onRequestCompleted RequestCompletionCallback
 
@@ -127,6 +136,8 @@ type Client struct {
 
 	// Optional rate limiter to ensure QoS.
 	rateLimiter *rate.Limiter
+	// Optional Action Gateway MCP origin override for development and testing.
+	actionGatewayMCPBaseURL *url.URL
 
 	// Optional retry values. Setting the RetryConfig.RetryMax value enables automatically retrying requests
 	// that fail with 429 or 500-level response codes using the go-retryablehttp client
@@ -310,7 +321,7 @@ func NewClient(httpClient *http.Client) *Client {
 
 	baseURL, _ := url.Parse(defaultBaseURL)
 
-	c := &Client{HTTPClient: httpClient, BaseURL: baseURL, UserAgent: userAgent}
+	c := &Client{HTTPClient: httpClient, BaseURL: baseURL, UserAgent: defaultUserAgent()}
 
 	c.Account = &AccountServiceOp{client: c}
 	c.Actions = &ActionsServiceOp{client: c}
@@ -331,6 +342,7 @@ func NewClient(httpClient *http.Client) *Client {
 	c.Functions = &FunctionsServiceOp{client: c}
 	c.Images = &ImagesServiceOp{client: c}
 	c.ImageActions = &ImageActionsServiceOp{client: c}
+	c.Insights = &InsightsServiceOp{client: c}
 	c.Invoices = &InvoicesServiceOp{client: c}
 	c.Keys = &KeysServiceOp{client: c}
 	c.Kubernetes = &KubernetesServiceOp{client: c}
@@ -363,12 +375,15 @@ func NewClient(httpClient *http.Client) *Client {
 	c.VPCs = &VPCsServiceOp{client: c}
 	c.Routes = &RoutesServiceOp{client: c}
 	c.PartnerAttachment = &PartnerAttachmentServiceOp{client: c}
-	c.GradientAI = &GradientAIServiceOp{client: c}
+	c.AgentPlatform = &AgentPlatformServiceOp{client: c}
+	c.ActionGateway = newActionGatewayService(c)
 	c.HostedAgents = &HostedAgentsServiceOp{client: c}
 	c.HostedAgentTriggers = &HostedAgentTriggersServiceOp{client: c}
+	c.ADS = &ADSServiceOp{client: c}
 	c.DedicatedInference = &DedicatedInferenceServiceOp{client: c}
 	batchInferenceURL, _ := url.Parse(defaultBatchInferenceBaseURL)
 	c.BatchInference = &BatchInferenceServiceOp{client: c, baseURL: batchInferenceURL}
+	c.Signals = &SignalsServiceOp{client: c}
 	serverlessInferenceURL, _ := url.Parse(defaultServerlessInferenceBaseURL)
 	t := newInferenceTransport(c, serverlessInferenceURL)
 	c.Chat = &ChatService{Completions: &ChatCompletionService{inferenceTransport: t}}
@@ -378,6 +393,8 @@ func NewClient(httpClient *http.Client) *Client {
 	c.Models = &ModelService{inferenceTransport: t}
 	c.Responses = &ResponseService{inferenceTransport: t}
 	c.AsyncInvocations = &AsyncInvocationService{inferenceTransport: t}
+	c.Audio = &AudioService{Speech: &SpeechService{inferenceTransport: t}}
+	c.Video = &VideoService{Generations: &VideoGenerationService{inferenceTransport: t}}
 
 	c.headers = make(map[string]string)
 
@@ -465,6 +482,15 @@ func SetBaseURL(bu string) ClientOpt {
 	}
 }
 
+// defaultUserAgent returns the library User-Agent, with an "Agent/<name>"
+// token appended when running inside a known AI agent environment.
+func defaultUserAgent() string {
+	if name := agents.Detect(); name != "" {
+		return userAgent + " " + agentUserAgentToken + name
+	}
+	return userAgent
+}
+
 // SetUserAgent is a client option for setting the user agent.
 func SetUserAgent(ua string) ClientOpt {
 	return func(c *Client) error {
@@ -509,7 +535,7 @@ func WithRetryAndBackoffs(retryConfig RetryConfig) ClientOpt {
 // BaseURL of the Client. Relative URLS should always be specified without a preceding slash. If specified, the
 // value pointed to by body is JSON encoded and included in as the request body.
 func (c *Client) NewRequest(ctx context.Context, method, urlStr string, body interface{}) (*http.Request, error) {
-	u, err := c.BaseURL.Parse(urlStr)
+	u, err := resolveRequestURL(c.BaseURL, urlStr)
 	if err != nil {
 		return nil, err
 	}

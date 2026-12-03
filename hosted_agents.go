@@ -20,7 +20,12 @@ const (
 	hostedAgentManifestMediaType  = "application/x-yaml"
 	hostedAgentWorkspaceMediaType = "application/octet-stream"
 
-	hostedAgentsSessionsBasePath                    = "/v2/agents/sessions"
+	// hostedAgentsAPIPrefix is the public path prefix of the Harness Runtime API.
+	// It was previously /v2/agents, which the edge still serves with identical
+	// behaviour.
+	hostedAgentsAPIPrefix = "/v2/harness-runtime"
+
+	hostedAgentsSessionsBasePath                    = hostedAgentsAPIPrefix + "/sessions"
 	hostedAgentPolicyValidatePath                   = hostedAgentsSessionsBasePath + "/policy/validate"
 	hostedAgentSessionByIDPath                      = hostedAgentsSessionsBasePath + "/%s"
 	hostedAgentSessionEventsPath                    = hostedAgentSessionByIDPath + "/events"
@@ -29,6 +34,7 @@ const (
 	hostedAgentSessionHITLPath                      = hostedAgentSessionByIDPath + "/hitl/%s"
 	hostedAgentSessionSandboxExecPath               = hostedAgentSessionByIDPath + "/sandbox/exec"
 	hostedAgentSandboxSizesPath                     = hostedAgentsSessionsBasePath + "/sandbox/sizes"
+	hostedAgentRegionsPath                          = hostedAgentsAPIPrefix + "/regions"
 	hostedAgentSessionPausePath                     = hostedAgentSessionByIDPath + "/pause"
 	hostedAgentSessionResumePath                    = hostedAgentSessionByIDPath + "/resume"
 	hostedAgentSessionWorkspaceUploadPath           = hostedAgentSessionByIDPath + "/workspace/upload"
@@ -40,13 +46,24 @@ const (
 	hostedAgentSessionWorkspaceTransferCancelPath   = hostedAgentSessionWorkspaceTransferByIDPath + "/cancel"
 
 	// Team-scoped external-provider (e.g. GitHub) OAuth connect flow.
-	hostedAgentProviderAuthPath     = "/v2/agents/auth/%s"
+	hostedAgentProviderAuthPath     = hostedAgentsAPIPrefix + "/auth/%s"
 	hostedAgentProviderAuthPollPath = hostedAgentProviderAuthPath + "/poll"
+
+	// Team-scoped external-provider connection management (harness-api's proxy
+	// of Action Gateway / tool-registry). Shares the /v2/harness-runtime/auth/{provider}
+	// prefix with the connect flow above. The by-id path takes provider then id.
+	hostedAgentProviderConnectionsPath         = hostedAgentProviderAuthPath + "/connections"
+	hostedAgentProviderConnectionByIDPath      = hostedAgentProviderConnectionsPath + "/%s"
+	hostedAgentProviderConnectionReconnectPath = hostedAgentProviderConnectionByIDPath + "/reconnect"
 
 	hostedAgentSessionCheckpointsPath        = hostedAgentSessionByIDPath + "/checkpoints"
 	hostedAgentSessionCheckpointByIDPath     = hostedAgentSessionCheckpointsPath + "/%s"
 	hostedAgentSessionCheckpointRollbackPath = hostedAgentSessionCheckpointByIDPath + "/rollback"
 	hostedAgentSessionForkPath               = hostedAgentSessionByIDPath + "/fork"
+
+	// Persistent workspaces: team-scoped sets of files that outlive sessions.
+	hostedAgentWorkspacesBasePath = hostedAgentsAPIPrefix + "/workspaces"
+	hostedAgentWorkspaceByIDPath  = hostedAgentWorkspacesBasePath + "/%s"
 
 	// HostedAgentForkMaxCount is the v1 cap on children created by one fork call.
 	HostedAgentForkMaxCount = 4
@@ -67,7 +84,7 @@ const (
 )
 
 // HostedAgentsService exposes the DigitalOcean Hosted Agents session API
-// (HarnessAPI from harness.proto). Routes live under /v2/agents/sessions.
+// (HarnessAPI from harness.proto). Routes live under /v2/harness-runtime/sessions.
 type HostedAgentsService interface {
 	// CreateSession provisions a session using the legacy JSON body (agent_kind,
 	// repo_hint, idle_timeout_seconds). Prefer CreateSessionFromManifest for
@@ -81,13 +98,18 @@ type HostedAgentsService interface {
 	// OpenAISessionID in opt so harness-api can persist openai_session_id for
 	// attach correlation (?openai_session_id=). doctl resolves ${...}
 	// placeholders client-side before calling this API; there is no
-	// server-side variables map.
+	// server-side variables map. The session is placed in the region of the
+	// API host called (see HostedAgentsRegionalBaseURL); the YAML body carries
+	// no region. The returned session reports Region and Location.
 	CreateSessionFromManifest(context.Context, []byte, *HostedAgentManifestCreateOptions) (*HostedAgentSession, *Response, error)
 	// CreateSessionFromEnvironment provisions a session from an existing
 	// immutable Environment, referenced by config_id. The request uses
 	// Content-Type: application/json with a {name, config_id} body (optional
-	// resume_on_topoff); the environment's stored manifest and declared
-	// credentials seed the session at create time.
+	// resume_on_topoff, workspace_id and region); the environment's stored
+	// manifest and declared credentials seed the session at create time. This
+	// is the only create path that can attach a persistent workspace. The
+	// Environment must live in the region of the API host called (see
+	// HostedAgentsRegionalBaseURL); on any other region's host it is a 404.
 	CreateSessionFromEnvironment(context.Context, *HostedAgentSessionFromEnvironmentRequest) (*HostedAgentSession, *Response, error)
 	// CreateSessionFromConfig is an alias for CreateSessionFromEnvironment.
 	// Prefer CreateSessionFromEnvironment; this name remains for compatibility.
@@ -101,8 +123,21 @@ type HostedAgentsService interface {
 	ListSessions(context.Context, *HostedAgentSessionListOptions) (*HostedAgentSessionsListResponse, *Response, error)
 	GetSession(context.Context, string) (*HostedAgentSession, *Response, error)
 	// UpdateSession patches session-scoped settings on an existing session and
-	// returns the updated snapshot. Never touches the agent manifest or config.
+	// returns the updated snapshot. Never touches the agent manifest or config;
+	// use UpdateSessionConfig to change tools, env, secrets, permissions or
+	// skills.
 	UpdateSession(context.Context, string, *HostedAgentSessionUpdateRequest) (*HostedAgentSession, *Response, error)
+	// UpdateSessionConfig patches the live configuration of a session (tools,
+	// env, secrets, permissions, skills) from a partial manifest YAML. The server
+	// answers 202 with outcome ACCEPTED and the session in
+	// SESSION_STATUS_UPDATING; callers poll GetSession until the status leaves
+	// UPDATING and then read Session.Update. An unchanged manifest answers 200
+	// with outcome UNCHANGED. An OAuth secret that names a provider connection
+	// with actor can switch to another connection of the same provider: send
+	// it as {source: oauth, provider, actor} with the new connection's user_id
+	// as actor, and keep every other secret as {}. The agent restarts to read
+	// the new token.
+	UpdateSessionConfig(context.Context, string, *HostedAgentSessionConfigUpdateRequest) (*HostedAgentSessionConfigUpdateResponse, *Response, error)
 	DestroySession(context.Context, string) (*Response, error)
 	PauseSession(context.Context, string) (*Response, error)
 	ResumeSession(context.Context, string) (*Response, error)
@@ -118,12 +153,47 @@ type HostedAgentsService interface {
 	// PollProviderAuth reports whether a pending connect link has been
 	// authorized. pollURL is the PollURL returned by StartProviderAuth.
 	PollProviderAuth(context.Context, string, string) (*HostedAgentProviderAuthPoll, *Response, error)
+
+	// ListConnections lists the team's connections for an external provider
+	// (e.g. "github"), scoped server-side to the caller's team. Paginated with
+	// page/per_page (tool-registry defaults to 20 per page and caps at 100).
+	ListConnections(context.Context, string, *HostedAgentConnectionListOptions) (*HostedAgentConnectionsListResponse, *Response, error)
+	// CreateConnection creates a connection binding an actor to the provider.
+	// A new connection comes back pending, with an Authorization the user must
+	// complete in a browser. The API refuses (409 Conflict) when a non-revoked
+	// connection already exists for the provider and actor; use
+	// ReconnectConnection to resume or restart that one.
+	CreateConnection(context.Context, string, *HostedAgentConnectionCreateRequest) (*HostedAgentConnectionEnvelope, *Response, error)
+	// GetConnection reads one connection by id, used to poll a pending
+	// authorization to completion.
+	GetConnection(context.Context, string, string) (*HostedAgentConnectionEnvelope, *Response, error)
+	// DeleteConnection revokes one connection by id and returns its final state.
+	DeleteConnection(context.Context, string, string) (*HostedAgentConnectionEnvelope, *Response, error)
+	// ReconnectConnection resumes a pending connection's authorization, or
+	// restarts an expired or revoked one, keeping its actor, scopes, and the
+	// agent configs that depend on it. A connection that needs authorizing comes
+	// back with an Authorization, as from CreateConnection; an active one is
+	// returned unchanged. Only the connection's owner can reconnect it.
+	ReconnectConnection(context.Context, string, string) (*HostedAgentConnectionEnvelope, *Response, error)
 	ExecInSandbox(context.Context, string, *HostedAgentSandboxExecRequest) (*HostedAgentSandboxExecResponse, *Response, error)
 	// ListSandboxSizes returns the customer-selectable sandbox (microVM) size
-	// catalog (GET /v2/agents/sessions/sandbox/sizes). Every slug is accepted by
+	// catalog (GET /v2/harness-runtime/sessions/sandbox/sizes). Every slug is accepted by
 	// CreateSession as spec.sandbox.sizeSlug. Ordered smallest-to-largest; no
 	// pagination.
 	ListSandboxSizes(context.Context) (*HostedAgentSandboxSizesResponse, *Response, error)
+	// ListRegions returns the regions the caller's team may create sessions and
+	// environments in (GET /v2/harness-runtime/regions). A region is chosen by
+	// the API host called, so each returned Slug names the host to point a
+	// client at; see HostedAgentsRegionalBaseURL. The default region is always
+	// listed and is marked IsDefault; every other open region is listed only
+	// when the team holds its grant, so a create on a listed region's host is
+	// admitted and a region missing from the list is refused. Sorted by slug;
+	// no pagination.
+	//
+	// The catalog is team-scoped, not host-scoped: it is the same on every
+	// regional host, so one call enumerates the regions rather than one call
+	// per HostedAgentsRegionalBaseURL.
+	ListRegions(context.Context) (*HostedAgentRegionsResponse, *Response, error)
 	UploadWorkspace(context.Context, string, *HostedAgentWorkspaceUploadRequest) (*HostedAgentWorkspaceUploadResponse, *Response, error)
 	DownloadWorkspace(context.Context, string, *HostedAgentWorkspaceDownloadRequest) (*HostedAgentWorkspaceDownload, *Response, error)
 
@@ -143,8 +213,16 @@ type HostedAgentsService interface {
 	ForkSession(context.Context, string, *HostedAgentForkSessionRequest) (*HostedAgentForkSessionResponse, *Response, error)
 	RollbackToCheckpoint(context.Context, string, string) (*HostedAgentSession, *Response, error)
 
+	// Persistent workspaces (separate sets of files that outlive sessions, attached to a
+	// session at create time). Routes live under /v2/harness-runtime/workspaces. These are
+	// distinct from the session /workspace file transfer APIs above.
+	CreateWorkspace(context.Context, *HostedAgentWorkspaceCreateRequest) (*HostedAgentWorkspace, *Response, error)
+	ListWorkspaces(context.Context, *HostedAgentWorkspaceListOptions) (*HostedAgentWorkspacesListResponse, *Response, error)
+	GetWorkspace(context.Context, string) (*HostedAgentWorkspace, *Response, error)
+	DeleteWorkspace(context.Context, string) (*Response, error)
+
 	// Environments (immutable team-scoped environment definitions). Routes
-	// live under /v2/agents/configs. Prefer the Environment* methods; the
+	// live under /v2/harness-runtime/configs. Prefer the Environment* methods; the
 	// AgentConfig* names remain as compatible aliases.
 	ListEnvironments(context.Context, *HostedEnvironmentListOptions) (*HostedEnvironmentsListResponse, *Response, error)
 	GetEnvironment(context.Context, string) (*HostedEnvironment, *Response, error)
@@ -159,7 +237,7 @@ type HostedAgentsService interface {
 	DeleteAgentConfig(context.Context, string) (*Response, error)
 	ListAgentConfigSessions(context.Context, string, *HostedAgentSessionListOptions) (*HostedAgentSessionsListResponse, *Response, error)
 
-	// Team custom templates (BYOA). Routes live under /v2/agents/templates.
+	// Team custom templates (BYOA). Routes live under /v2/harness-runtime/templates.
 	ListTemplates(context.Context, *HostedAgentTemplateListOptions) (*HostedAgentTemplatesListResponse, *Response, error)
 	CreateTemplate(context.Context, *HostedAgentTemplateCreateRequest) (*HostedAgentTemplate, *Response, error)
 	GetTemplate(context.Context, string) (*HostedAgentTemplate, *Response, error)
@@ -205,6 +283,9 @@ const (
 	HostedAgentSessionStatusDestroyed    HostedAgentSessionStatus = "SESSION_STATUS_DESTROYED"
 	HostedAgentSessionStatusFailed       HostedAgentSessionStatus = "SESSION_STATUS_FAILED"
 	HostedAgentSessionStatusPaused       HostedAgentSessionStatus = "SESSION_STATUS_PAUSED"
+	// HostedAgentSessionStatusUpdating is reported while a config update
+	// (UpdateSessionConfig) is being applied.
+	HostedAgentSessionStatusUpdating HostedAgentSessionStatus = "SESSION_STATUS_UPDATING"
 )
 
 // HostedAgentSessionPauseReason is why a paused session was paused. The API
@@ -225,6 +306,9 @@ const (
 	// Deprecated: Use HostedAgentSessionPauseReasonZeroBalance. Servers now return
 	// "zero_balance"; this constant is kept for backward compatibility with older API responses.
 	HostedAgentSessionPauseReasonLowBalance HostedAgentSessionPauseReason = "low_balance"
+	// HostedAgentSessionPauseReasonTrigger is a pause recorded after a reuse
+	// trigger firing, rather than one the customer requested.
+	HostedAgentSessionPauseReasonTrigger HostedAgentSessionPauseReason = "trigger"
 )
 
 // HostedAgentProviderAuthState tracks OAuth authorization for an external provider.
@@ -338,6 +422,15 @@ const (
 type HostedAgentStreamState struct {
 	State  HostedAgentStreamStateValue `json:"state"`
 	Cursor string                      `json:"cursor,omitempty"`
+	// Truncated marks a catching_up window that is the session's HEAD rather
+	// than the caller's resume point: a cursor was supplied or stored, could
+	// not be reached inside the replay window, and the events between it and
+	// head-N are not being sent. It is also set when the cursor was reached but
+	// a hole remains behind it. Absent or false means nothing was skipped, so a
+	// client that ignores the field reads a window it cannot tell apart from a
+	// complete one; renderers should say so rather than present the replayed
+	// events as continuous. Only catching_up carries it.
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 // HostedAgentStreamStateValue enumerates the stream health states.
@@ -410,8 +503,24 @@ type HostedAgentSession struct {
 	// prepayment balance is restored. Set at create (manifest query param or
 	// config JSON body), toggled afterwards with UpdateSession, and returned on
 	// get/list so clients can confirm enrollment. Never inherited by forks.
-	// Omitted when false.
-	ResumeOnTopoff bool `json:"resume_on_topoff,omitempty"`
+	// Always encoded, so a revoked consent reads as false rather than absent.
+	// The server omits it when false, which decodes to the same value.
+	ResumeOnTopoff bool `json:"resume_on_topoff"`
+	// Update is the latest config update (see UpdateSessionConfig), present
+	// once any update has been requested.
+	Update *HostedAgentSessionConfigUpdate `json:"update,omitempty"`
+	// ConfigDrifted is true when the running config differs from the manifest
+	// the session was created from. Omitted by the server when false.
+	ConfigDrifted bool `json:"config_drifted,omitempty"`
+	// ConfigDiff summarises the drift, per section.
+	ConfigDiff *HostedAgentSessionConfigChanges `json:"config_diff,omitempty"`
+	// Manifest is the effective manifest; only present when ConfigDrifted.
+	// Never contains secret values.
+	Manifest json.RawMessage `json:"manifest,omitempty"`
+	// WorkspaceID is the persistent workspace this session attaches (see
+	// HostedAgentWorkspace). Set at create and returned on get/list; omitted
+	// when the session has no persistent workspace.
+	WorkspaceID string `json:"workspace_id,omitempty"`
 	// OpenAISessionID is the OpenAI Agents session id (sess_…) linked to this DO
 	// sandbox for AGENT_KIND_OPENAI_CODEX. Used by attach to bridge to OpenAI;
 	// omitempty for other agent kinds.
@@ -432,6 +541,83 @@ type HostedAgentSession struct {
 	// (manifest parse + policy fidelity). Populated on the create response
 	// only; omitted on get/list.
 	Warnings []string `json:"warnings,omitempty"`
+	// Region is the DO region slug the session is placed in, e.g. "ric1".
+	// Stamped once at create from the region that served the request and never
+	// recomputed. Returned on create/get/list for teams on the regional routing
+	// rollout; omitted otherwise, and for sessions created before the field
+	// existed, which are all ric1.
+	Region string `json:"region,omitempty"`
+	// Location is the session's canonical URL from the create response's
+	// Location header, on the host of the region that owns it, e.g.
+	// https://api-ric1.digitalocean.com/v2/agents/sessions/{id}. Point follow-up
+	// calls at that host (HostedAgentsRegionalBaseURL(session.Region) gives the
+	// base URL). Populated only by the create methods, only when the server
+	// sent the header (teams on the regional routing rollout); never on the
+	// wire.
+	Location string `json:"-"`
+	// Mutability says which manifest sections a live config update
+	// (UpdateSessionConfig) can change on this session. Nil when the server
+	// did not return it.
+	Mutability *HostedAgentSessionMutability `json:"mutability,omitempty"`
+}
+
+// HostedAgentSessionMutability is the per-section live-update capability of
+// one session, recorded when it was created. A section that is false answers
+// 409 when UpdateSessionConfig tries to change what it covers. A session
+// created before the field existed reads false for every key.
+type HostedAgentSessionMutability struct {
+	// Model: the model can change through the env key the session's endpoint
+	// reads it from. Independent of Env.
+	Model bool `json:"model"`
+	// Env: env keys other than the model keys can change.
+	Env bool `json:"env"`
+	// Secrets: the secrets section can change.
+	Secrets bool `json:"secrets"`
+	// Tools: the Action Gateway (do.actions) entries of tools can change. A
+	// custom MCP server also needs CustomTools.
+	Tools bool `json:"tools"`
+	// Permissions: the default and the rules of the types the session's agent
+	// enforces live can change. filesystem and network never change.
+	Permissions bool `json:"permissions"`
+	// Egress: the egress allowlist can change.
+	Egress bool `json:"egress"`
+	// SystemPrompt: the standing instruction can be replaced.
+	SystemPrompt bool `json:"system_prompt"`
+	// CustomTools: a custom MCP server (name, url) in tools can be added,
+	// modified or removed. It also needs Tools. The agent restarts when the
+	// change alters its environment. False until the session's agent supports it, and for a session
+	// created before that.
+	CustomTools bool `json:"custom_tools"`
+	// Skills: the skills section, the inline skill list replaced as a whole,
+	// can change. Only claude-code, codex and opencode reload skills live.
+	// False until the session's agent supports it, and for a session created
+	// before that. While skills updates are enabled team by team, a team that
+	// has them can also change the skills of a claude-code, codex or opencode
+	// session that reads false, unless it was created before this field
+	// existed.
+	Skills bool `json:"skills"`
+}
+
+// HostedAgentsRegionalBaseURL returns the base URL of the API host for one
+// region, e.g. "https://api-mem1.digitalocean.com/" for "mem1", in the form
+// SetBaseURL accepts. Every MARS resource lives in exactly one region, and the
+// API host chosen is what places a create and what finds a resource: a session
+// created on api-mem1 is placed in mem1 and is a 404 on any other region's
+// host. The region-less default (api.digitalocean.com) places in and serves
+// ric1. There is no redirect, forwarding or fan-out between regions. An empty
+// region returns the region-less default. Example:
+//
+//	client, _ := godo.New(httpClient, godo.SetBaseURL(godo.HostedAgentsRegionalBaseURL("mem1")))
+//	sess, _, _ := client.HostedAgents.CreateSessionFromEnvironment(ctx, &godo.HostedAgentSessionFromEnvironmentRequest{
+//		Name: "review-bot", ConfigID: cfg.ID, Region: "mem1", // body region matches the host
+//	})
+//	// sess.Location is on api-mem1; use the same client for every follow-up.
+func HostedAgentsRegionalBaseURL(region string) string {
+	region = strings.TrimSpace(strings.ToLower(region))
+	if region == "" {
+		return defaultBaseURL
+	}
+	return "https://api-" + region + ".digitalocean.com/"
 }
 
 // HostedAgentRun represents a single execution within a session.
@@ -528,7 +714,7 @@ func (e *HostedAgentEvent) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// HostedAgentSessionCreateRequest is the body for POST /v2/agents/sessions.
+// HostedAgentSessionCreateRequest is the body for POST /v2/harness-runtime/sessions.
 type HostedAgentSessionCreateRequest struct {
 	AgentKind          HostedAgentKind `json:"agent_kind"`
 	RepoHint           string          `json:"repo_hint,omitempty"`
@@ -539,7 +725,7 @@ type HostedAgentSessionCreateRequest struct {
 }
 
 // HostedAgentSessionFromConfigRequest creates a session from an existing
-// immutable Environment (POST /v2/agents/sessions with a JSON body). Name is
+// immutable Environment (POST /v2/harness-runtime/sessions with a JSON body). Name is
 // required and becomes the new session name; ConfigID must be the UUID of an
 // Environment owned by the caller's team.
 // Prefer HostedAgentSessionFromEnvironmentRequest; this name remains for
@@ -553,6 +739,23 @@ type HostedAgentSessionFromConfigRequest struct {
 	// shared Environment cannot enrol every session created from it. Omitted
 	// when false, which leaves the server default (also false).
 	ResumeOnTopoff bool `json:"resume_on_topoff,omitempty"`
+	// WorkspaceID attaches an existing persistent workspace (see
+	// HostedAgentWorkspace) to the new session. This is the only create path
+	// that can attach one; CreateSessionFromManifest cannot. Session-scoped, not
+	// environment-scoped: the referenced Environment never names a workspace, so
+	// one shared Environment can be used with a different workspace per session.
+	// Omitted when empty, which creates the session without one.
+	WorkspaceID string `json:"workspace_id,omitempty"`
+	// Region is an optional placement check, not a routing instruction. The
+	// region a session is placed in is decided by the API host the request
+	// reaches: the region-less host (api.digitalocean.com) places in the default
+	// region, ric1, and a regional host (api-<region>.digitalocean.com, see
+	// HostedAgentsRegionalBaseURL) places in that region. When Region is set it
+	// must equal the region of the host called, or the create fails with a 4xx
+	// whose message starts with "region_mismatch"; nothing is re-placed or
+	// forwarded. Omitted when empty. Only honored for teams on the regional
+	// routing rollout; ignored otherwise.
+	Region string `json:"region,omitempty"`
 }
 
 // HostedAgentSessionFromEnvironmentRequest is the advertised alias for
@@ -560,8 +763,9 @@ type HostedAgentSessionFromConfigRequest struct {
 type HostedAgentSessionFromEnvironmentRequest = HostedAgentSessionFromConfigRequest
 
 // HostedAgentSessionUpdateRequest is the body for PATCH
-// /v2/agents/sessions/{session_id}: an allowlisted subset of session-scoped
-// settings, never an agents.yaml or Agent Config mutation. The server rejects
+// /v2/harness-runtime/sessions/{session_id}: an allowlisted subset of session-scoped
+// settings (see HostedAgentsService.UpdateSessionConfig for live config
+// changes such as tools, env, secrets, permissions and skills). The server rejects
 // unknown top-level keys, and rejects an empty object, so every field is a
 // pointer: nil omits it and leaves the server-side value untouched.
 type HostedAgentSessionUpdateRequest struct {
@@ -584,6 +788,10 @@ func (r *HostedAgentSessionUpdateRequest) empty() bool {
 // OpenAISessionID is sent as the openai_session_id query parameter (not in the
 // YAML body). harness-api persists it for AGENT_KIND_OPENAI_CODEX attach
 // correlation. See docs/design/openai-sandbox-provider.md.
+//
+// A persistent workspace cannot be attached when creating from a manifest. To
+// use one, save the manifest as an Environment and create the session with
+// CreateSessionFromEnvironment (or CreateSessionFromConfig) and WorkspaceID.
 type HostedAgentManifestCreateOptions struct {
 	OpenAISessionID string `url:"openai_session_id,omitempty"`
 	// ResumeOnTopoff opts the new session in to automatic resumption when the
@@ -604,7 +812,7 @@ type HostedAgentSessionListOptions struct {
 	ParentSessionID string `url:"parent_session_id,omitempty"`
 }
 
-// HostedAgentSessionsListResponse is returned by GET /v2/agents/sessions.
+// HostedAgentSessionsListResponse is returned by GET /v2/harness-runtime/sessions.
 type HostedAgentSessionsListResponse struct {
 	Sessions      []HostedAgentSession `json:"sessions"`
 	NextPageToken string               `json:"next_page_token"`
@@ -723,7 +931,7 @@ type HostedAgentResolveHITLRequest struct {
 	Content map[string]any `json:"content,omitempty"`
 }
 
-// HostedAgentProviderAuthStart is returned by POST /v2/agents/auth/{provider}.
+// HostedAgentProviderAuthStart is returned by POST /v2/harness-runtime/auth/{provider}.
 // Status is "pending" when the user must still authorize in a browser
 // (ConnectURL/PollURL/VerificationCode are set), or "success" when the team is
 // already connected (those fields are empty). It is a free-form connect-flow
@@ -740,12 +948,90 @@ type HostedAgentProviderAuthStart struct {
 }
 
 // HostedAgentProviderAuthPoll is returned by GET
-// /v2/agents/auth/{provider}/poll. It reports only whether authorization has
+// /v2/harness-runtime/auth/{provider}/poll. It reports only whether authorization has
 // completed ("pending" or "success"); no secret is returned.
 type HostedAgentProviderAuthPoll struct {
 	Provider  string     `json:"provider"`
 	Status    string     `json:"status"`
 	ExpiresAt *Timestamp `json:"expires_at,omitempty"`
+}
+
+// HostedAgentConnection is one external-provider connection as published by
+// harness-api's connection-management proxy. ActorID (user_id on the wire) is
+// the actor identifier a manifest's secret `actor:` binds to — not a DO user
+// id. OwningUserID is the DO user that created the connection. No token or
+// authorization handle is ever exposed on this surface. DeletionProtected
+// reports that an agent environment depends on the connection, so an
+// ordinary DeleteConnection will be refused; the API sends it on every
+// connection, protected or not.
+type HostedAgentConnection struct {
+	ID                  string                      `json:"id"`
+	Provider            string                      `json:"provider"`
+	ProviderDisplayName string                      `json:"provider_display_name,omitempty"`
+	ActorID             string                      `json:"user_id"`
+	Status              string                      `json:"status"`
+	OwningUserID        string                      `json:"owning_user_id,omitempty"`
+	DeletionProtected   bool                        `json:"deletion_protected"`
+	CreatedAt           *Timestamp                  `json:"created_at,omitempty"`
+	UpdatedAt           *Timestamp                  `json:"updated_at,omitempty"`
+	OAuth               *HostedAgentConnectionOAuth `json:"oauth,omitempty"`
+}
+
+// HostedAgentConnectionOAuth carries a connection's granted OAuth detail. Absent
+// on connections that hold no OAuth grant (e.g. API-key connections).
+type HostedAgentConnectionOAuth struct {
+	Scopes    []string   `json:"scopes"`
+	GrantedAt *Timestamp `json:"granted_at,omitempty"`
+}
+
+// HostedAgentConnectionAuthorization is the interactive step a still-pending
+// connection needs. Omitted once the connection is active.
+type HostedAgentConnectionAuthorization struct {
+	Status           string     `json:"status,omitempty"`
+	ConnectURL       string     `json:"connect_url,omitempty"`
+	VerificationCode string     `json:"verification_code,omitempty"`
+	ExpiresAt        *Timestamp `json:"expires_at,omitempty"`
+}
+
+// HostedAgentConnectionEnvelope is a single connection plus any authorization
+// still outstanding — the shape CreateConnection, GetConnection, and
+// DeleteConnection all return.
+type HostedAgentConnectionEnvelope struct {
+	Connection    HostedAgentConnection               `json:"connection"`
+	Authorization *HostedAgentConnectionAuthorization `json:"authorization,omitempty"`
+}
+
+// HostedAgentConnectionPagination is the page descriptor for a connection list.
+type HostedAgentConnectionPagination struct {
+	Page    int32 `json:"page"`
+	PerPage int32 `json:"per_page"`
+	Total   int32 `json:"total"`
+}
+
+// HostedAgentConnectionsListResponse is one page of connections.
+type HostedAgentConnectionsListResponse struct {
+	Connections []HostedAgentConnection         `json:"connections"`
+	Pagination  HostedAgentConnectionPagination `json:"pagination"`
+}
+
+// HostedAgentConnectionListOptions specifies optional connection list filters.
+// ActorID filters to a single actor (user_id on the wire); Status filters by
+// connection status. Page/PerPage are forwarded to tool-registry, which
+// defaults to 20 per page and caps at 100.
+type HostedAgentConnectionListOptions struct {
+	ActorID string `url:"user_id,omitempty"`
+	Status  string `url:"status,omitempty"`
+	Page    int    `url:"page,omitempty"`
+	PerPage int    `url:"per_page,omitempty"`
+}
+
+// HostedAgentConnectionCreateRequest is the body for POST .../connections.
+// ActorID (user_id on the wire) names the actor the connection acts for and is
+// required. Scopes is optional; omitted requests the provider's full configured
+// scope set.
+type HostedAgentConnectionCreateRequest struct {
+	ActorID string   `json:"user_id"`
+	Scopes  []string `json:"scopes,omitempty"`
 }
 
 // HostedAgentSandboxExecRequest is the body for POST .../sandbox/exec.
@@ -763,12 +1049,14 @@ type HostedAgentSandboxExecResponse struct {
 }
 
 // HostedAgentSandboxSize is a customer-selectable sandbox (microVM) size from
-// GET /v2/agents/sessions/sandbox/sizes. Submit Slug as spec.sandbox.sizeSlug
-// on CreateSession; VCPUs and MemoryMB are for display.
+// GET /v2/harness-runtime/sessions/sandbox/sizes. Submit Slug as spec.sandbox.sizeSlug
+// on CreateSession; VCPUs, MemoryMB, and the price fields are for display.
 type HostedAgentSandboxSize struct {
-	Slug     string `json:"slug,omitempty"`
-	VCPUs    int    `json:"vcpus,omitempty"`
-	MemoryMB int    `json:"memory_mb,omitempty"`
+	Slug             string  `json:"slug,omitempty"`
+	VCPUs            int     `json:"vcpus,omitempty"`
+	MemoryMB         int     `json:"memory_mb,omitempty"`
+	PricePerHourUSD  float64 `json:"price_per_hour_usd,omitempty"`
+	PricePerMonthUSD float64 `json:"price_per_month_usd,omitempty"`
 }
 
 // HostedAgentSandboxSizesResponse is returned by ListSandboxSizes.
@@ -896,6 +1184,121 @@ type HostedAgentWorkspaceTransferCancelResponse struct {
 	Status     HostedAgentWorkspaceTransferStatus `json:"status"`
 }
 
+// HostedAgentSessionConfigUpdateRequest is the body for PATCH
+// /v2/harness-runtime/sessions/{session_id} when changing live configuration.
+// ManifestYAML holds only the sections to change (tools, env, secrets,
+// permissions, skills); absent sections are untouched. It cannot be combined with
+// resume_on_topoff. In secrets, {source: oauth, provider, actor} switches an
+// OAuth secret that was created with actor to another connection of the same
+// provider.
+type HostedAgentSessionConfigUpdateRequest struct {
+	ManifestYAML string `json:"manifest_yaml"`
+}
+
+// HostedAgentSessionConfigUpdateOutcome is the outcome of a config update request.
+type HostedAgentSessionConfigUpdateOutcome string
+
+const (
+	// HostedAgentSessionConfigUpdateOutcomeAccepted: HTTP 202, update is applying.
+	HostedAgentSessionConfigUpdateOutcomeAccepted HostedAgentSessionConfigUpdateOutcome = "ACCEPTED"
+	// HostedAgentSessionConfigUpdateOutcomeUnchanged: HTTP 200, nothing to change.
+	HostedAgentSessionConfigUpdateOutcomeUnchanged HostedAgentSessionConfigUpdateOutcome = "UNCHANGED"
+)
+
+// HostedAgentSessionConfigUpdateState is the state of a config update.
+type HostedAgentSessionConfigUpdateState string
+
+const (
+	HostedAgentSessionConfigUpdateStateApplying         HostedAgentSessionConfigUpdateState = "APPLYING"
+	HostedAgentSessionConfigUpdateStateApplied          HostedAgentSessionConfigUpdateState = "APPLIED"
+	HostedAgentSessionConfigUpdateStateAppliedRestarted HostedAgentSessionConfigUpdateState = "APPLIED_RESTARTED"
+	HostedAgentSessionConfigUpdateStateFailed           HostedAgentSessionConfigUpdateState = "FAILED"
+)
+
+// HostedAgentSessionConfigUpdateKind distinguishes a requested update from an
+// automatic rollback.
+type HostedAgentSessionConfigUpdateKind string
+
+const (
+	HostedAgentSessionConfigUpdateKindUpdate   HostedAgentSessionConfigUpdateKind = "update"
+	HostedAgentSessionConfigUpdateKindRollback HostedAgentSessionConfigUpdateKind = "rollback"
+)
+
+// HostedAgentSessionConfigUpdateError is the failure class of a FAILED update.
+type HostedAgentSessionConfigUpdateError string
+
+const (
+	HostedAgentSessionConfigUpdateErrorUpdateFailed       HostedAgentSessionConfigUpdateError = "update_failed"
+	HostedAgentSessionConfigUpdateErrorRequiresNewSession HostedAgentSessionConfigUpdateError = "requires_new_session"
+	HostedAgentSessionConfigUpdateErrorInterrupted        HostedAgentSessionConfigUpdateError = "interrupted"
+)
+
+// HostedAgentSessionConfigSectionChanges lists the keys touched in one section.
+type HostedAgentSessionConfigSectionChanges struct {
+	Added   []string `json:"added,omitempty"`
+	Removed []string `json:"removed,omitempty"`
+	Changed []string `json:"changed,omitempty"`
+}
+
+// HostedAgentSessionConfigEgressChanges lists the hosts and IP addresses an
+// egress change added or removed. Mode is the new egress mode (allowlist,
+// unrestricted or deny_all), set only when the mode changed.
+type HostedAgentSessionConfigEgressChanges struct {
+	Mode    string   `json:"mode,omitempty"`
+	Added   []string `json:"added,omitempty"`
+	Removed []string `json:"removed,omitempty"`
+}
+
+// HostedAgentSessionConfigPermissionsChanges lists a permissions change.
+// Default is the new default action when it changed, and an empty string when
+// the default was removed. Rules names the rules added, removed or changed by
+// tool and match (bash "git *", do.actions/web_search); a rule kept with
+// another action or at another position is changed, since the last matching
+// rule wins.
+type HostedAgentSessionConfigPermissionsChanges struct {
+	Default *string                                 `json:"default,omitempty"`
+	Rules   *HostedAgentSessionConfigSectionChanges `json:"rules,omitempty"`
+}
+
+// HostedAgentSessionConfigChanges summarises changes per manifest section.
+// Secrets.Changed names the secrets that got a new value or were bound to
+// another URL or scheme; it never carries values. Skills names inline skills;
+// Skills.Changed is a kept name whose definition changed, never its content.
+type HostedAgentSessionConfigChanges struct {
+	Tools       *HostedAgentSessionConfigSectionChanges     `json:"tools,omitempty"`
+	Env         *HostedAgentSessionConfigSectionChanges     `json:"env,omitempty"`
+	Secrets     *HostedAgentSessionConfigSectionChanges     `json:"secrets,omitempty"`
+	Egress      *HostedAgentSessionConfigEgressChanges      `json:"egress,omitempty"`
+	Permissions *HostedAgentSessionConfigPermissionsChanges `json:"permissions,omitempty"`
+	Skills      *HostedAgentSessionConfigSectionChanges     `json:"skills,omitempty"`
+}
+
+// HostedAgentSessionConfigUpdate describes one config update (or rollback) of a session.
+type HostedAgentSessionConfigUpdate struct {
+	UpdateID     string                              `json:"update_id"`
+	SessionID    string                              `json:"session_id,omitempty"`
+	Kind         HostedAgentSessionConfigUpdateKind  `json:"kind,omitempty"`
+	State        HostedAgentSessionConfigUpdateState `json:"state"`
+	Sections     []string                            `json:"sections,omitempty"`
+	Changes      *HostedAgentSessionConfigChanges    `json:"changes,omitempty"`
+	Error        HostedAgentSessionConfigUpdateError `json:"error,omitempty"`
+	Reverted     bool                                `json:"reverted,omitempty"`
+	Detail       string                              `json:"detail,omitempty"`
+	ManifestHash string                              `json:"manifest_hash,omitempty"`
+	PreviousHash string                              `json:"previous_hash,omitempty"`
+	UserUUID     string                              `json:"user_uuid,omitempty"`
+	UserEmail    string                              `json:"user_email,omitempty"`
+	StartedAt    Timestamp                           `json:"started_at"`
+	FinishedAt   Timestamp                           `json:"finished_at"`
+}
+
+// HostedAgentSessionConfigUpdateResponse is returned by UpdateSessionConfig.
+type HostedAgentSessionConfigUpdateResponse struct {
+	Session  *HostedAgentSession                   `json:"session"`
+	Outcome  HostedAgentSessionConfigUpdateOutcome `json:"outcome,omitempty"`
+	Warnings []string                              `json:"warnings,omitempty"`
+}
+
 type hostedAgentSessionRoot struct {
 	Session *HostedAgentSession `json:"session"`
 }
@@ -920,6 +1323,7 @@ func (s *HostedAgentsServiceOp) CreateSession(ctx context.Context, create *Hoste
 	if root.Session == nil {
 		return nil, resp, errors.New("hosted agents: create session returned no session")
 	}
+	root.Session.Location = resp.Header.Get("Location")
 	return root.Session, resp, nil
 }
 
@@ -977,11 +1381,12 @@ func (s *HostedAgentsServiceOp) doCreateSession(ctx context.Context, req *http.R
 	if root.Session == nil {
 		return nil, resp, errors.New("hosted agents: create session returned no session")
 	}
+	root.Session.Location = resp.Header.Get("Location")
 	return root.Session, resp, nil
 }
 
 func (s *HostedAgentsServiceOp) newCreateSessionPostRequest(ctx context.Context, path string, body io.Reader, contentType string) (*http.Request, error) {
-	u, err := s.client.BaseURL.Parse(path)
+	u, err := resolveRequestURL(s.client.BaseURL, path)
 	if err != nil {
 		return nil, err
 	}
@@ -1022,7 +1427,7 @@ func (s *HostedAgentsServiceOp) GetSession(ctx context.Context, sessionID string
 	if sessionID == "" {
 		return nil, nil, errors.New("hosted agents: session id is required")
 	}
-	path := fmt.Sprintf(hostedAgentSessionByIDPath, sessionID)
+	path := fmt.Sprintf(hostedAgentSessionByIDPath, url.PathEscape(sessionID))
 	req, err := s.client.NewRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, nil, err
@@ -1049,7 +1454,7 @@ func (s *HostedAgentsServiceOp) UpdateSession(ctx context.Context, sessionID str
 	if update.empty() {
 		return nil, nil, errors.New("hosted agents: update request must set at least one field")
 	}
-	path := fmt.Sprintf(hostedAgentSessionByIDPath, sessionID)
+	path := fmt.Sprintf(hostedAgentSessionByIDPath, url.PathEscape(sessionID))
 	req, err := s.client.NewRequest(ctx, http.MethodPatch, path, update)
 	if err != nil {
 		return nil, nil, err
@@ -1065,12 +1470,155 @@ func (s *HostedAgentsServiceOp) UpdateSession(ctx context.Context, sessionID str
 	return root.Session, resp, nil
 }
 
+// UpdateSessionConfig patches the live configuration of a session from a
+// partial manifest YAML (tools, env, secrets, egress, permissions, skills). In
+// tools, Action Gateway (do.actions) entries can change. A custom MCP server
+// can be added, modified or removed only where Session.Mutability.CustomTools
+// is true (and Tools is too); otherwise the update is a 409. Send the
+// session's other custom MCP servers back exactly as they are. The response
+// carries the session, the outcome (ACCEPTED on HTTP 202, UNCHANGED on HTTP
+// 200) and any warnings. godo does not wait: on ACCEPTED the session is
+// SESSION_STATUS_UPDATING and the caller polls GetSession until the status
+// leaves UPDATING, then reads Session.Update. See the API error statuses: 400
+// (invalid patch, including a top-level model section, permissions: null,
+// skills: null, an invalid skills list or a malformed model name; change the
+// model through env), 403 (feature not enabled, including permission updates
+// for a manifest with a permissions section, even one that matches the
+// session's policy, and skills updates for a manifest with a skills section),
+// 409 (session status does not allow an update, a turn or approval is in
+// progress, the session's mutability does not allow the change, including a
+// custom MCP server change where Mutability.CustomTools is false, or the agent
+// can't apply a permissions or skills change), 422 (requires a new session,
+// including changing egress.vpc_uuid or egress.subnet_uuid).
+//
+// A custom MCP server change where Mutability.CustomTools is true restarts the
+// agent when it alters the agent's environment (a server added, removed or
+// moved, or a changed credential): the update then ends APPLIED_RESTARTED. A
+// change that does not, such as editing the tools allowlist of an existing
+// server, ends APPLIED. A server with auth that is added,
+// moved to another url or given another secret slot must carry its credential
+// in the same patch: send the secret's value in secrets, or use a URL-bound
+// secret whose url covers the server's URL (host, path prefix and default port
+// only); otherwise it is a 400.
+//
+// permissions is the full policy, in the same form as at create: the default
+// action and every rule, so a rule left out is removed. Rules are checked in
+// order and the last match wins, so moving a rule is a change. "permissions:
+// {}" removes the policy (the agent's built-in default applies);
+// "permissions: null" is a 400. It applies from the agent's next tool call,
+// with no restart, except on langgraph, where a change to do.actions rules or
+// the default restarts the agent. What can change depends on the agent:
+// claude-code and opencode take the default and bash, file.read, file.write,
+// mcp and do.actions rules; openhands takes the default and bash, file.read,
+// file.write and web.fetch rules; codex takes the default and bash and
+// do.actions rules, with allow, ask or deny; hermes and langgraph take only
+// do.actions rules and a default of allow or deny; other agents take none. On
+// openhands, while the session uses do.actions tools, the default can't
+// change. permissions.filesystem and
+// permissions.network never change live: leave them out to keep the
+// session's, and setting them to something else is a 409. Only what differs
+// from the current policy is checked, and a removed rule counts: a rule of a
+// type the agent can't change must be kept in every permissions section you
+// send, so "permissions: {}" is a 409 while the policy has one (a file.read
+// rule on codex, a bash rule on hermes). If any of it can't apply, the whole
+// PATCH is a 409 and nothing is applied, tools, env and secrets included; the
+// error message names the changes to drop. A session created before live
+// permission updates were released also gets a 409: create a new session.
+// Session.Update.Changes.Permissions lists the default and rules that changed.
+//
+// skills is the full list of inline skills, in the same form as at create
+// (name, description, instructions, and optionally license, metadata and
+// allowed_tools), so a skill left out is removed. "skills: []" removes every
+// skill; "skills: null" is a 400, and the list is checked with the same rules
+// and limits as at create. The same skills in another order are UNCHANGED.
+// The agent reloads its skills without a restart, so the conversation
+// continues. Only claude-code, codex and opencode sessions take skills (409
+// otherwise, even for an unchanged list, and for a session created before live
+// updates were tracked; see Session.Mutability.Skills), and skills updates
+// must be enabled for the team (403 otherwise). If the agent
+// refuses the new skills (a skill named like one the session's repository
+// already ships), the update ends FAILED with update_failed and Reverted set,
+// and the session keeps its previous skills: rename the skill and send the
+// update again. Only an agent that can't reload skills live ends
+// requires_new_session. When the same update also changes permissions it ends
+// FAILED with update_failed, and sending the two changes separately shows
+// which one the agent can't take. Session.Update.Changes.Skills names the
+// skills added, removed or changed, never their content.
+//
+// A URL-bound secret can be rotated (a new value as a string), moved
+// ({value, url, scheme}), added ({value, url}; scheme defaults to bearer) or
+// removed (left out of secrets). Moving one to a new host or path, or to
+// scheme raw, requires value (400 otherwise). {url} with no value binds an
+// existing plain secret to a URL and keeps its value. A URL-bound secret
+// cannot be changed back to a plain secret. The url must be https:// with an
+// exact hostname, an optional path, and no port, query or fragment.
+//
+// egress replaces the session's allowlist. Send it as an object with
+// allow_hosts (hostnames) and allow_ips (exact IP addresses, not CIDR ranges);
+// only this form is supported in an update. Hosts and IPs left out are
+// removed. The VPC cannot change: omit vpc_uuid and subnet_uuid, or send their
+// current values.
+//
+// URL-bound secret and egress changes do not restart the agent: an update
+// that changes only those ends APPLIED, and the proxy applies the change on
+// the session's next outbound connection. Open connections are not closed.
+// Both need URL-bound secret and egress updates enabled for the team (403
+// otherwise). A session created with unrestricted egress and no URL-bound
+// secrets cannot gain either one: the update ends FAILED with
+// requires_new_session.
+//
+// The model changes through env, in the key that matches the endpoint the
+// session was created with:
+//   - DigitalOcean Serverless Inference (HARNESS_INFERENCE_MODEL, no endpoint
+//     of its own): HARNESS_INFERENCE_MODEL, set to a model id or router:<name>.
+//   - Its own OpenAI-compatible endpoint (OPENAI_BASE_URL): MODEL, which is
+//     read before OPENAI_MODEL.
+//   - Its own Anthropic endpoint (ANTHROPIC_BASE_URL) or the Anthropic API (an
+//     ANTHROPIC_API_KEY secret): ANTHROPIC_MODEL, which is read before MODEL.
+//
+// A session keeps its model endpoint: changing the provider or the base URL,
+// or adding or removing HARNESS_INFERENCE_MODEL, is a 422. On a session with
+// its own endpoint, removing the model key selects the agent's default model,
+// and the provider key (OPENAI_API_KEY or ANTHROPIC_API_KEY) can only be
+// rotated: removing it, adding it, or changing its url or scheme is a 422.
+// Rotating a URL-bound provider key follows the URL-bound secret rules above.
+// A model name must be one line of at most 256 bytes, with no leading or
+// trailing whitespace and no " #" or ": " (400).
+//
+// The session status must be SESSION_STATUS_READY, SESSION_STATUS_DETACHED or
+// SESSION_STATUS_PAUSED (a paused session is resumed for the update and paused
+// again, unless it was paused for zero balance), with no turn running and no
+// approval pending. Any other status, including PROVISIONING and UPDATING, is a
+// 409; a locked session is a 423.
+func (s *HostedAgentsServiceOp) UpdateSessionConfig(ctx context.Context, sessionID string, update *HostedAgentSessionConfigUpdateRequest) (*HostedAgentSessionConfigUpdateResponse, *Response, error) {
+	if sessionID == "" {
+		return nil, nil, errors.New("hosted agents: session id is required")
+	}
+	if update == nil || update.ManifestYAML == "" {
+		return nil, nil, errors.New("hosted agents: manifest yaml is required")
+	}
+	path := fmt.Sprintf(hostedAgentSessionByIDPath, url.PathEscape(sessionID))
+	req, err := s.client.NewRequest(ctx, http.MethodPatch, path, update)
+	if err != nil {
+		return nil, nil, err
+	}
+	root := new(HostedAgentSessionConfigUpdateResponse)
+	resp, err := s.client.Do(ctx, req, root)
+	if err != nil {
+		return nil, resp, err
+	}
+	if root.Session == nil {
+		return nil, resp, errors.New("hosted agents: update session config returned no session")
+	}
+	return root, resp, nil
+}
+
 // DestroySession tears down a session. The API returns HTTP 204 on success.
 func (s *HostedAgentsServiceOp) DestroySession(ctx context.Context, sessionID string) (*Response, error) {
 	if sessionID == "" {
 		return nil, errors.New("hosted agents: session id is required")
 	}
-	path := fmt.Sprintf(hostedAgentSessionByIDPath, sessionID)
+	path := fmt.Sprintf(hostedAgentSessionByIDPath, url.PathEscape(sessionID))
 	req, err := s.client.NewRequest(ctx, http.MethodDelete, path, nil)
 	if err != nil {
 		return nil, err
@@ -1082,7 +1630,7 @@ func (s *HostedAgentsServiceOp) PauseSession(ctx context.Context, sessionID stri
 	if sessionID == "" {
 		return nil, errors.New("hosted agents: session id is required")
 	}
-	path := fmt.Sprintf(hostedAgentSessionPausePath, sessionID)
+	path := fmt.Sprintf(hostedAgentSessionPausePath, url.PathEscape(sessionID))
 	req, err := s.client.NewRequest(ctx, http.MethodPost, path, struct{}{})
 	if err != nil {
 		return nil, err
@@ -1094,7 +1642,7 @@ func (s *HostedAgentsServiceOp) ResumeSession(ctx context.Context, sessionID str
 	if sessionID == "" {
 		return nil, errors.New("hosted agents: session id is required")
 	}
-	path := fmt.Sprintf(hostedAgentSessionResumePath, sessionID)
+	path := fmt.Sprintf(hostedAgentSessionResumePath, url.PathEscape(sessionID))
 	req, err := s.client.NewRequest(ctx, http.MethodPost, path, struct{}{})
 	if err != nil {
 		return nil, err
@@ -1142,7 +1690,7 @@ func (s *HostedAgentsServiceOp) StreamSession(ctx context.Context, sessionID str
 		includeRaw = opt.IncludeRaw
 	}
 
-	path := fmt.Sprintf(hostedAgentSessionEventsPath, sessionID)
+	path := fmt.Sprintf(hostedAgentSessionEventsPath, url.PathEscape(sessionID))
 	q := url.Values{}
 	if replayOnly {
 		q.Set("replay_only", "true")
@@ -1197,7 +1745,7 @@ func (s *HostedAgentsServiceOp) SendInput(ctx context.Context, sessionID string,
 	if strings.TrimSpace(input.Text) == "" {
 		return nil, nil, errors.New("hosted agents: text is required")
 	}
-	path := fmt.Sprintf(hostedAgentSessionInputPath, sessionID)
+	path := fmt.Sprintf(hostedAgentSessionInputPath, url.PathEscape(sessionID))
 	req, err := s.client.NewRequest(ctx, http.MethodPost, path, input)
 	if err != nil {
 		return nil, nil, err
@@ -1221,7 +1769,7 @@ func (s *HostedAgentsServiceOp) RelayRequest(ctx context.Context, sessionID stri
 	if body == nil || len(body.SourceRaw) == 0 {
 		return nil, nil, errors.New("hosted agents: source_raw is required")
 	}
-	path := fmt.Sprintf(hostedAgentSessionRequestPath, sessionID)
+	path := fmt.Sprintf(hostedAgentSessionRequestPath, url.PathEscape(sessionID))
 	req, err := s.client.NewRequest(ctx, http.MethodPost, path, body)
 	if err != nil {
 		return nil, nil, err
@@ -1248,7 +1796,7 @@ func (s *HostedAgentsServiceOp) ResolveHITL(ctx context.Context, sessionID, requ
 	if body.Outcome == "" || body.Outcome == HostedAgentHITLOutcomeUnspecified {
 		return nil, errors.New("hosted agents: outcome is required")
 	}
-	path := fmt.Sprintf(hostedAgentSessionHITLPath, sessionID, requestID)
+	path := fmt.Sprintf(hostedAgentSessionHITLPath, url.PathEscape(sessionID), url.PathEscape(requestID))
 	req, err := s.client.NewRequest(ctx, http.MethodPost, path, body)
 	if err != nil {
 		return nil, err
@@ -1263,7 +1811,7 @@ func (s *HostedAgentsServiceOp) StartProviderAuth(ctx context.Context, provider 
 	if provider == "" {
 		return nil, nil, errors.New("hosted agents: provider is required")
 	}
-	path := fmt.Sprintf(hostedAgentProviderAuthPath, provider)
+	path := fmt.Sprintf(hostedAgentProviderAuthPath, url.PathEscape(provider))
 	req, err := s.client.NewRequest(ctx, http.MethodPost, path, struct{}{})
 	if err != nil {
 		return nil, nil, err
@@ -1286,7 +1834,7 @@ func (s *HostedAgentsServiceOp) PollProviderAuth(ctx context.Context, provider, 
 	if pollURL == "" {
 		return nil, nil, errors.New("hosted agents: poll url is required")
 	}
-	path := fmt.Sprintf(hostedAgentProviderAuthPollPath, provider)
+	path := fmt.Sprintf(hostedAgentProviderAuthPollPath, url.PathEscape(provider))
 	q := url.Values{}
 	q.Set("poll_url", pollURL)
 	path += "?" + q.Encode()
@@ -1295,6 +1843,112 @@ func (s *HostedAgentsServiceOp) PollProviderAuth(ctx context.Context, provider, 
 		return nil, nil, err
 	}
 	root := new(HostedAgentProviderAuthPoll)
+	resp, err := s.client.Do(ctx, req, root)
+	if err != nil {
+		return nil, resp, err
+	}
+	return root, resp, nil
+}
+
+// ListConnections lists the team's connections for an external provider.
+func (s *HostedAgentsServiceOp) ListConnections(ctx context.Context, provider string, opt *HostedAgentConnectionListOptions) (*HostedAgentConnectionsListResponse, *Response, error) {
+	if provider == "" {
+		return nil, nil, errors.New("hosted agents: provider is required")
+	}
+	path := fmt.Sprintf(hostedAgentProviderConnectionsPath, url.PathEscape(provider))
+	path, err := addOptions(path, opt)
+	if err != nil {
+		return nil, nil, err
+	}
+	req, err := s.client.NewRequest(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	root := new(HostedAgentConnectionsListResponse)
+	resp, err := s.client.Do(ctx, req, root)
+	if err != nil {
+		return nil, resp, err
+	}
+	return root, resp, nil
+}
+
+// CreateConnection creates a connection binding an actor to the provider.
+func (s *HostedAgentsServiceOp) CreateConnection(ctx context.Context, provider string, body *HostedAgentConnectionCreateRequest) (*HostedAgentConnectionEnvelope, *Response, error) {
+	if provider == "" {
+		return nil, nil, errors.New("hosted agents: provider is required")
+	}
+	if body == nil || body.ActorID == "" {
+		return nil, nil, errors.New("hosted agents: actor is required")
+	}
+	path := fmt.Sprintf(hostedAgentProviderConnectionsPath, url.PathEscape(provider))
+	req, err := s.client.NewRequest(ctx, http.MethodPost, path, body)
+	if err != nil {
+		return nil, nil, err
+	}
+	root := new(HostedAgentConnectionEnvelope)
+	resp, err := s.client.Do(ctx, req, root)
+	if err != nil {
+		return nil, resp, err
+	}
+	return root, resp, nil
+}
+
+// GetConnection reads one connection by id.
+func (s *HostedAgentsServiceOp) GetConnection(ctx context.Context, provider, id string) (*HostedAgentConnectionEnvelope, *Response, error) {
+	if provider == "" {
+		return nil, nil, errors.New("hosted agents: provider is required")
+	}
+	if id == "" {
+		return nil, nil, errors.New("hosted agents: connection id is required")
+	}
+	path := fmt.Sprintf(hostedAgentProviderConnectionByIDPath, url.PathEscape(provider), url.PathEscape(id))
+	req, err := s.client.NewRequest(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	root := new(HostedAgentConnectionEnvelope)
+	resp, err := s.client.Do(ctx, req, root)
+	if err != nil {
+		return nil, resp, err
+	}
+	return root, resp, nil
+}
+
+// DeleteConnection revokes one connection by id.
+func (s *HostedAgentsServiceOp) DeleteConnection(ctx context.Context, provider, id string) (*HostedAgentConnectionEnvelope, *Response, error) {
+	if provider == "" {
+		return nil, nil, errors.New("hosted agents: provider is required")
+	}
+	if id == "" {
+		return nil, nil, errors.New("hosted agents: connection id is required")
+	}
+	path := fmt.Sprintf(hostedAgentProviderConnectionByIDPath, url.PathEscape(provider), url.PathEscape(id))
+	req, err := s.client.NewRequest(ctx, http.MethodDelete, path, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	root := new(HostedAgentConnectionEnvelope)
+	resp, err := s.client.Do(ctx, req, root)
+	if err != nil {
+		return nil, resp, err
+	}
+	return root, resp, nil
+}
+
+// ReconnectConnection resumes or restarts one connection by id.
+func (s *HostedAgentsServiceOp) ReconnectConnection(ctx context.Context, provider, id string) (*HostedAgentConnectionEnvelope, *Response, error) {
+	if provider == "" {
+		return nil, nil, errors.New("hosted agents: provider is required")
+	}
+	if id == "" {
+		return nil, nil, errors.New("hosted agents: connection id is required")
+	}
+	path := fmt.Sprintf(hostedAgentProviderConnectionReconnectPath, url.PathEscape(provider), url.PathEscape(id))
+	req, err := s.client.NewRequest(ctx, http.MethodPost, path, struct{}{})
+	if err != nil {
+		return nil, nil, err
+	}
+	root := new(HostedAgentConnectionEnvelope)
 	resp, err := s.client.Do(ctx, req, root)
 	if err != nil {
 		return nil, resp, err
@@ -1313,7 +1967,7 @@ func (s *HostedAgentsServiceOp) ExecInSandbox(ctx context.Context, sessionID str
 	if len(body.Argv) == 0 {
 		return nil, nil, errors.New("hosted agents: argv is required")
 	}
-	path := fmt.Sprintf(hostedAgentSessionSandboxExecPath, sessionID)
+	path := fmt.Sprintf(hostedAgentSessionSandboxExecPath, url.PathEscape(sessionID))
 	req, err := s.client.NewRequest(ctx, http.MethodPost, path, body)
 	if err != nil {
 		return nil, nil, err
@@ -1359,8 +2013,8 @@ func (s *HostedAgentsServiceOp) UploadWorkspace(ctx context.Context, sessionID s
 		return nil, nil, errors.New("hosted agents: body is required")
 	}
 
-	path := fmt.Sprintf(hostedAgentSessionWorkspaceUploadPath, sessionID)
-	u, err := s.client.BaseURL.Parse(path)
+	path := fmt.Sprintf(hostedAgentSessionWorkspaceUploadPath, url.PathEscape(sessionID))
+	u, err := resolveRequestURL(s.client.BaseURL, path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1405,7 +2059,7 @@ func (s *HostedAgentsServiceOp) DownloadWorkspace(ctx context.Context, sessionID
 		return nil, nil, errors.New("hosted agents: path is required")
 	}
 
-	path := fmt.Sprintf(hostedAgentSessionWorkspaceDownloadPath, sessionID)
+	path := fmt.Sprintf(hostedAgentSessionWorkspaceDownloadPath, url.PathEscape(sessionID))
 	q := url.Values{}
 	q.Set("path", input.Path)
 	if input.AsArchive {
@@ -1457,7 +2111,7 @@ func (s *HostedAgentsServiceOp) CreateWorkspaceTransfer(ctx context.Context, ses
 		return nil, nil, errors.New("hosted agents: path is required")
 	}
 
-	path := fmt.Sprintf(hostedAgentSessionWorkspaceTransfersPath, sessionID)
+	path := fmt.Sprintf(hostedAgentSessionWorkspaceTransfersPath, url.PathEscape(sessionID))
 	req, err := s.client.NewRequest(ctx, http.MethodPost, path, input)
 	if err != nil {
 		return nil, nil, err
@@ -1492,7 +2146,7 @@ func (s *HostedAgentsServiceOp) CreateWorkspaceTransferPartUploadURLs(ctx contex
 		}
 	}
 
-	path := fmt.Sprintf(hostedAgentSessionWorkspaceTransferPartURLsPath, sessionID, transferID)
+	path := fmt.Sprintf(hostedAgentSessionWorkspaceTransferPartURLsPath, url.PathEscape(sessionID), url.PathEscape(transferID))
 	req, err := s.client.NewRequest(ctx, http.MethodPost, path, input)
 	if err != nil {
 		return nil, nil, err
@@ -1518,7 +2172,7 @@ func (s *HostedAgentsServiceOp) CommitWorkspaceTransfer(ctx context.Context, ses
 		input = &HostedAgentWorkspaceTransferCommitRequest{}
 	}
 
-	path := fmt.Sprintf(hostedAgentSessionWorkspaceTransferCommitPath, sessionID, transferID)
+	path := fmt.Sprintf(hostedAgentSessionWorkspaceTransferCommitPath, url.PathEscape(sessionID), url.PathEscape(transferID))
 	req, err := s.client.NewRequest(ctx, http.MethodPost, path, input)
 	if err != nil {
 		return nil, nil, err
@@ -1542,7 +2196,7 @@ func (s *HostedAgentsServiceOp) GetWorkspaceTransfer(ctx context.Context, sessio
 		return nil, nil, errors.New("hosted agents: transfer id is required")
 	}
 
-	path := fmt.Sprintf(hostedAgentSessionWorkspaceTransferByIDPath, sessionID, transferID)
+	path := fmt.Sprintf(hostedAgentSessionWorkspaceTransferByIDPath, url.PathEscape(sessionID), url.PathEscape(transferID))
 	req, err := s.client.NewRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, nil, err
@@ -1567,7 +2221,7 @@ func (s *HostedAgentsServiceOp) CancelWorkspaceTransfer(ctx context.Context, ses
 		input = &HostedAgentWorkspaceTransferCancelRequest{}
 	}
 
-	path := fmt.Sprintf(hostedAgentSessionWorkspaceTransferCancelPath, sessionID, transferID)
+	path := fmt.Sprintf(hostedAgentSessionWorkspaceTransferCancelPath, url.PathEscape(sessionID), url.PathEscape(transferID))
 	req, err := s.client.NewRequest(ctx, http.MethodPost, path, input)
 	if err != nil {
 		return nil, nil, err

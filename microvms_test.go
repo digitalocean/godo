@@ -1,10 +1,17 @@
 package godo
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -175,13 +182,21 @@ func TestMicroVMs_ListFiltered(t *testing.T) {
 		if got, want := q.Get("tag_name"), "prod"; got != want {
 			t.Errorf("tag_name query = %q, expected %q", got, want)
 		}
+		if got, want := q.Get("fork_id"), "fork-1"; got != want {
+			t.Errorf("fork_id query = %q, expected %q", got, want)
+		}
+		if got, want := q.Get("forked_from"), "aaa-111"; got != want {
+			t.Errorf("forked_from query = %q, expected %q", got, want)
+		}
 		fmt.Fprint(w, `{"microvms": [{"id": "aaa-111"}]}`)
 	})
 
 	microVMs, _, err := client.MicroVMs.ListFiltered(ctx, &ListMicroVMsOptions{
-		Region:  "nyc1",
-		Name:    "agent-sandbox-1",
-		TagName: "prod",
+		Region:     "nyc1",
+		Name:       "agent-sandbox-1",
+		TagName:    "prod",
+		ForkID:     "fork-1",
+		ForkedFrom: "aaa-111",
 	})
 	if err != nil {
 		t.Fatalf("MicroVMs.ListFiltered returned error: %v", err)
@@ -334,6 +349,268 @@ func TestMicroVMs_Create(t *testing.T) {
 	}
 }
 
+func TestMicroVMs_Update(t *testing.T) {
+	emptyTags := []string{}
+	tags := []string{"env:prod"}
+
+	tests := []struct {
+		name    string
+		request *MicroVMUpdateRequest
+		want    map[string]interface{}
+	}{
+		{
+			name: "all fields",
+			request: &MicroVMUpdateRequest{
+				Name:      "renamed",
+				Tags:      &tags,
+				AutoPause: &AutoPauseConfig{IdleTimeout: "10m"},
+			},
+			want: map[string]interface{}{
+				"name":       "renamed",
+				"tags":       []interface{}{"env:prod"},
+				"auto_pause": map[string]interface{}{"idle_timeout": "10m"},
+			},
+		},
+		{
+			name:    "name only",
+			request: &MicroVMUpdateRequest{Name: "renamed"},
+			want:    map[string]interface{}{"name": "renamed"},
+		},
+		{
+			name:    "empty tags clears every tag",
+			request: &MicroVMUpdateRequest{Tags: &emptyTags},
+			want:    map[string]interface{}{"tags": []interface{}{}},
+		},
+		{
+			name:    "auto_pause only",
+			request: &MicroVMUpdateRequest{AutoPause: &AutoPauseConfig{IdleTimeout: "30s"}},
+			want:    map[string]interface{}{"auto_pause": map[string]interface{}{"idle_timeout": "30s"}},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setup()
+			defer teardown()
+
+			mux.HandleFunc("/v2/microvms/aaa-111", func(w http.ResponseWriter, r *http.Request) {
+				testMethod(t, r, http.MethodPatch)
+
+				var got map[string]interface{}
+				if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+					t.Fatalf("decode request body: %v", err)
+				}
+				if !reflect.DeepEqual(got, tc.want) {
+					t.Errorf("Update body\n got=%#v\nwant=%#v", got, tc.want)
+				}
+
+				fmt.Fprint(w, `{"microvm": {"id": "aaa-111", "name": "renamed", "state": "running", "tags": ["env:prod"]}}`)
+			})
+
+			microVM, _, err := client.MicroVMs.Update(ctx, "aaa-111", tc.request)
+			if err != nil {
+				t.Fatalf("MicroVMs.Update returned error: %v", err)
+			}
+
+			want := &MicroVM{ID: "aaa-111", Name: "renamed", State: MicroVMStateRunning, Tags: []string{"env:prod"}}
+			if !reflect.DeepEqual(microVM, want) {
+				t.Errorf("MicroVMs.Update returned %+v, expected %+v", microVM, want)
+			}
+		})
+	}
+}
+
+func TestMicroVMs_Fork(t *testing.T) {
+	tests := []struct {
+		name     string
+		request  *MicroVMForkRequest
+		wantBody map[string]interface{}
+	}{
+		{
+			name:    "all fields",
+			request: &MicroVMForkRequest{Count: 2, Name: "eval-worker", Tags: []string{"run-42"}},
+			wantBody: map[string]interface{}{
+				"count": float64(2),
+				"name":  "eval-worker",
+				"tags":  []interface{}{"run-42"},
+			},
+		},
+		{
+			name:     "nil request makes one copy",
+			request:  nil,
+			wantBody: map[string]interface{}{},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setup()
+			defer teardown()
+
+			mux.HandleFunc("/v2/microvms/aaa-111/fork", func(w http.ResponseWriter, r *http.Request) {
+				testMethod(t, r, http.MethodPost)
+
+				var got map[string]interface{}
+				if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+					t.Fatalf("decode request body: %v", err)
+				}
+				if !reflect.DeepEqual(got, tc.wantBody) {
+					t.Errorf("Fork body\n got=%#v\nwant=%#v", got, tc.wantBody)
+				}
+
+				w.WriteHeader(http.StatusCreated)
+				fmt.Fprint(w, `{
+					"microvms": [
+						{"id": "bbb-1", "name": "eval-worker-1", "state": "creating", "source": {"checkpoint_id": "cp-1"}, "fork_id": "fork-1", "forked_from": "aaa-111"},
+						{"id": "bbb-2", "name": "eval-worker-2", "state": "creating", "source": {"checkpoint_id": "cp-1"}, "fork_id": "fork-1", "forked_from": "aaa-111"}
+					],
+					"fork_id": "fork-1",
+					"checkpoint_id": "cp-1"
+				}`)
+			})
+
+			fork, _, err := client.MicroVMs.Fork(ctx, "aaa-111", tc.request)
+			if err != nil {
+				t.Fatalf("MicroVMs.Fork returned error: %v", err)
+			}
+
+			want := &MicroVMFork{
+				MicroVMs: []MicroVM{
+					{ID: "bbb-1", Name: "eval-worker-1", State: MicroVMStateCreating, Source: &MicroVMSource{CheckpointID: "cp-1"}, ForkID: "fork-1", ForkedFrom: "aaa-111"},
+					{ID: "bbb-2", Name: "eval-worker-2", State: MicroVMStateCreating, Source: &MicroVMSource{CheckpointID: "cp-1"}, ForkID: "fork-1", ForkedFrom: "aaa-111"},
+				},
+				ForkID:       "fork-1",
+				CheckpointID: "cp-1",
+			}
+			if !reflect.DeepEqual(fork, want) {
+				t.Errorf("MicroVMs.Fork returned %+v, expected %+v", fork, want)
+			}
+		})
+	}
+}
+
+func TestMicroVMs_Fork_EmptyID(t *testing.T) {
+	_, _, err := (&MicroVMsServiceOp{}).Fork(ctx, "", nil)
+	if _, ok := err.(*ArgError); !ok {
+		t.Errorf("expected *ArgError, got %T: %v", err, err)
+	}
+}
+
+func TestMicroVMs_Update_InvalidArgs(t *testing.T) {
+	setup()
+	defer teardown()
+
+	tests := []struct {
+		name    string
+		id      string
+		request *MicroVMUpdateRequest
+	}{
+		{name: "empty id", id: "", request: &MicroVMUpdateRequest{Name: "renamed"}},
+		{name: "nil request", id: "aaa-111", request: nil},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := client.MicroVMs.Update(ctx, tc.id, tc.request)
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if _, ok := err.(*ArgError); !ok {
+				t.Errorf("expected *ArgError, got %T: %v", err, err)
+			}
+		})
+	}
+}
+
+func TestMicroVMs_Create_EgressPolicy(t *testing.T) {
+	setup()
+	defer teardown()
+
+	createRequest := &MicroVMCreateRequest{
+		Name:   "locked-down",
+		Source: &MicroVMSource{OCIRef: "docker.io/library/nginx:1.27"},
+		EgressPolicy: &MicroVMEgressPolicy{
+			DefaultAction: MicroVMEgressActionDeny,
+			Rules: []MicroVMEgressRule{
+				{Domain: "*.example.com"},
+				{IP: "203.0.113.5"},
+			},
+		},
+	}
+
+	mux.HandleFunc("/v2/microvms", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPost)
+
+		expected := map[string]interface{}{
+			"name":   "locked-down",
+			"source": map[string]interface{}{"oci_ref": "docker.io/library/nginx:1.27"},
+			"egress_policy": map[string]interface{}{
+				"default_action": "deny",
+				"rules": []interface{}{
+					map[string]interface{}{"domain": "*.example.com"},
+					map[string]interface{}{"ip": "203.0.113.5"},
+				},
+			},
+		}
+
+		var got map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		if !reflect.DeepEqual(got, expected) {
+			t.Errorf("Create body\n got=%#v\nwant=%#v", got, expected)
+		}
+
+		fmt.Fprint(w, `{"microvm": {"id": "ccc-333", "egress_policy": {"default_action": "deny", "rules": [{"domain": "*.example.com"}, {"ip": "203.0.113.5"}]}}}`)
+	})
+
+	microVM, _, err := client.MicroVMs.Create(ctx, createRequest)
+	if err != nil {
+		t.Fatalf("MicroVMs.Create returned error: %v", err)
+	}
+
+	if !reflect.DeepEqual(microVM.EgressPolicy, createRequest.EgressPolicy) {
+		t.Errorf("MicroVMs.Create returned EgressPolicy %+v, expected %+v", microVM.EgressPolicy, createRequest.EgressPolicy)
+	}
+}
+
+func TestMicroVMs_Create_EntrypointCommand(t *testing.T) {
+	setup()
+	defer teardown()
+
+	createRequest := &MicroVMCreateRequest{
+		Name:       "custom-pid1",
+		Source:     &MicroVMSource{OCIRef: "docker.io/library/nginx:1.27"},
+		Entrypoint: []string{"/bin/sh", "-c"},
+		Command:    []string{"exec nginx -g 'daemon off;'"},
+	}
+
+	mux.HandleFunc("/v2/microvms", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPost)
+
+		expected := map[string]interface{}{
+			"name":       "custom-pid1",
+			"source":     map[string]interface{}{"oci_ref": "docker.io/library/nginx:1.27"},
+			"entrypoint": []interface{}{"/bin/sh", "-c"},
+			"command":    []interface{}{"exec nginx -g 'daemon off;'"},
+		}
+
+		var got map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		if !reflect.DeepEqual(got, expected) {
+			t.Errorf("Create body\n got=%#v\nwant=%#v", got, expected)
+		}
+
+		fmt.Fprint(w, `{"microvm": {"id": "ddd-444"}}`)
+	})
+
+	if _, _, err := client.MicroVMs.Create(ctx, createRequest); err != nil {
+		t.Fatalf("MicroVMs.Create returned error: %v", err)
+	}
+}
+
 func TestMicroVMs_Create_FromCheckpoint(t *testing.T) {
 	setup()
 	defer teardown()
@@ -458,6 +735,300 @@ func TestMicroVMs_Delete_EmptyID(t *testing.T) {
 	}
 	if _, ok := err.(*ArgError); !ok {
 		t.Errorf("expected *ArgError, got %T: %v", err, err)
+	}
+}
+
+func TestMicroVMs_Create_IngressFalse(t *testing.T) {
+	setup()
+	defer teardown()
+
+	ingress := false
+	createRequest := &MicroVMCreateRequest{
+		Name:    "no-ingress",
+		Source:  &MicroVMSource{OCIRef: "docker.io/library/nginx:1.27"},
+		Ingress: &ingress,
+	}
+
+	mux.HandleFunc("/v2/microvms", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPost)
+
+		expected := map[string]interface{}{
+			"name": "no-ingress",
+			"source": map[string]interface{}{
+				"oci_ref": "docker.io/library/nginx:1.27",
+			},
+			"ingress": false,
+		}
+
+		var got map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		if !reflect.DeepEqual(got, expected) {
+			t.Errorf("Create (ingress) body\n got=%#v\nwant=%#v", got, expected)
+		}
+
+		fmt.Fprint(w, `{"microvm": {"id": "ccc-333", "name": "no-ingress"}}`)
+	})
+
+	if _, _, err := client.MicroVMs.Create(ctx, createRequest); err != nil {
+		t.Fatalf("MicroVMs.Create returned error: %v", err)
+	}
+}
+
+func TestMicroVMs_AddURL(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/microvms/aaa-111/urls", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPost)
+
+		expected := map[string]interface{}{
+			"port": float64(9090),
+		}
+
+		var got map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		if !reflect.DeepEqual(got, expected) {
+			t.Errorf("AddURL body\n got=%#v\nwant=%#v", got, expected)
+		}
+
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{"url": {"id": "url-1", "hostname": "foo.nyc3.microdroplet.ondigitalocean.com", "port": 9090, "status": "PENDING"}}`)
+	})
+
+	url, _, err := client.MicroVMs.AddURL(ctx, "aaa-111", &MicroVMURLCreateRequest{Port: 9090})
+	if err != nil {
+		t.Fatalf("MicroVMs.AddURL returned error: %v", err)
+	}
+
+	if url.ID != "url-1" {
+		t.Errorf("MicroVMs.AddURL returned ID %q, expected %q", url.ID, "url-1")
+	}
+	if url.Port != 9090 {
+		t.Errorf("MicroVMs.AddURL returned Port %d, expected %d", url.Port, 9090)
+	}
+	if url.Status != MicroVMURLStatusPending {
+		t.Errorf("MicroVMs.AddURL returned Status %q, expected %q", url.Status, MicroVMURLStatusPending)
+	}
+}
+
+func TestMicroVMs_AddURL_NilRequest(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/microvms/aaa-111/urls", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPost)
+
+		var got map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		if len(got) != 0 {
+			t.Errorf("AddURL nil-request body got=%#v, want empty object", got)
+		}
+
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{"url": {"id": "url-2", "status": "ACTIVE"}}`)
+	})
+
+	url, _, err := client.MicroVMs.AddURL(ctx, "aaa-111", nil)
+	if err != nil {
+		t.Fatalf("MicroVMs.AddURL returned error: %v", err)
+	}
+	if url.Status != MicroVMURLStatusActive {
+		t.Errorf("MicroVMs.AddURL returned Status %q, expected %q", url.Status, MicroVMURLStatusActive)
+	}
+}
+
+func TestMicroVMs_AddURL_EmptyID(t *testing.T) {
+	_, _, err := (&MicroVMsServiceOp{}).AddURL(ctx, "", &MicroVMURLCreateRequest{})
+	if err == nil {
+		t.Fatal("expected error for empty microVMID")
+	}
+	if _, ok := err.(*ArgError); !ok {
+		t.Errorf("expected *ArgError, got %T: %v", err, err)
+	}
+}
+
+func TestMicroVMs_RemoveURL(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/microvms/aaa-111/urls/url-1", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodDelete)
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	if _, err := client.MicroVMs.RemoveURL(ctx, "aaa-111", "url-1"); err != nil {
+		t.Fatalf("MicroVMs.RemoveURL returned error: %v", err)
+	}
+}
+
+func TestMicroVMs_RemoveURL_EmptyID(t *testing.T) {
+	_, err := (&MicroVMsServiceOp{}).RemoveURL(ctx, "", "url-1")
+	if err == nil {
+		t.Fatal("expected error for empty microVMID")
+	}
+	if _, ok := err.(*ArgError); !ok {
+		t.Errorf("expected *ArgError, got %T: %v", err, err)
+	}
+}
+
+func TestMicroVMs_RemoveURL_EmptyURLID(t *testing.T) {
+	_, err := (&MicroVMsServiceOp{}).RemoveURL(ctx, "aaa-111", "")
+	if err == nil {
+		t.Fatal("expected error for empty urlID")
+	}
+	if _, ok := err.(*ArgError); !ok {
+		t.Errorf("expected *ArgError, got %T: %v", err, err)
+	}
+}
+
+func TestMicroVMs_CreateAccessToken(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/microvms/aaa-111/access_tokens", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPost)
+
+		expected := map[string]interface{}{
+			"name":               "alice-workspace",
+			"expires_in_seconds": float64(2592000),
+		}
+
+		var got map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		if !reflect.DeepEqual(got, expected) {
+			t.Errorf("CreateAccessToken body\n got=%#v\nwant=%#v", got, expected)
+		}
+
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{"access_token": {"id": "tok-1", "micro_vm_id": "aaa-111", "name": "alice-workspace", "created_at": "2026-10-21T14:02:11Z", "expires_at": "2026-11-20T14:02:11Z", "token": "dop_v1_test"}}`)
+	})
+
+	created, _, err := client.MicroVMs.CreateAccessToken(ctx, "aaa-111", &MicroVMAccessTokenCreateRequest{Name: "alice-workspace", ExpiresInSeconds: 2592000})
+	if err != nil {
+		t.Fatalf("MicroVMs.CreateAccessToken returned error: %v", err)
+	}
+
+	if created.ID != "tok-1" {
+		t.Errorf("MicroVMs.CreateAccessToken returned ID %q, expected %q", created.ID, "tok-1")
+	}
+	if created.MicroVMID != "aaa-111" {
+		t.Errorf("MicroVMs.CreateAccessToken returned MicroVMID %q, expected %q", created.MicroVMID, "aaa-111")
+	}
+	if created.Name != "alice-workspace" {
+		t.Errorf("MicroVMs.CreateAccessToken returned Name %q, expected %q", created.Name, "alice-workspace")
+	}
+	if created.Token != "dop_v1_test" {
+		t.Errorf("MicroVMs.CreateAccessToken returned Token %q, expected %q", created.Token, "dop_v1_test")
+	}
+	if created.ExpiresAt != "2026-11-20T14:02:11Z" {
+		t.Errorf("MicroVMs.CreateAccessToken returned ExpiresAt %q, expected %q", created.ExpiresAt, "2026-11-20T14:02:11Z")
+	}
+}
+
+func TestMicroVMs_ListAccessTokens(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/microvms/aaa-111/access_tokens", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodGet)
+		fmt.Fprint(w, `{"access_tokens": [
+			{"id": "tok-1", "micro_vm_id": "aaa-111", "name": "alice-workspace", "created_at": "2026-10-21T14:02:11Z"},
+			{"id": "tok-2", "micro_vm_id": "aaa-111", "name": "bob-workspace", "created_at": "2026-10-22T14:02:11Z", "expires_at": "2026-11-21T14:02:11Z"}
+		]}`)
+	})
+
+	tokens, _, err := client.MicroVMs.ListAccessTokens(ctx, "aaa-111")
+	if err != nil {
+		t.Fatalf("MicroVMs.ListAccessTokens returned error: %v", err)
+	}
+
+	if len(tokens) != 2 {
+		t.Fatalf("MicroVMs.ListAccessTokens returned %d tokens, expected 2", len(tokens))
+	}
+	if tokens[0].ID != "tok-1" || tokens[1].ID != "tok-2" {
+		t.Errorf("MicroVMs.ListAccessTokens returned IDs %q, %q, expected tok-1, tok-2", tokens[0].ID, tokens[1].ID)
+	}
+	if tokens[1].ExpiresAt != "2026-11-21T14:02:11Z" {
+		t.Errorf("MicroVMs.ListAccessTokens returned ExpiresAt %q, expected %q", tokens[1].ExpiresAt, "2026-11-21T14:02:11Z")
+	}
+}
+
+func TestMicroVMs_RevokeAccessToken(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/microvms/aaa-111/access_tokens/tok-1", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodDelete)
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	if _, err := client.MicroVMs.RevokeAccessToken(ctx, "aaa-111", "tok-1"); err != nil {
+		t.Fatalf("MicroVMs.RevokeAccessToken returned error: %v", err)
+	}
+}
+
+func TestMicroVMs_AccessTokens_ArgErrors(t *testing.T) {
+	svc := &MicroVMsServiceOp{}
+
+	tests := []struct {
+		name string
+		call func() error
+	}{
+		{
+			name: "create empty microVMID",
+			call: func() error {
+				_, _, err := svc.CreateAccessToken(ctx, "", &MicroVMAccessTokenCreateRequest{Name: "x"})
+				return err
+			},
+		},
+		{
+			name: "create nil request",
+			call: func() error {
+				_, _, err := svc.CreateAccessToken(ctx, "aaa-111", nil)
+				return err
+			},
+		},
+		{
+			name: "list empty microVMID",
+			call: func() error {
+				_, _, err := svc.ListAccessTokens(ctx, "")
+				return err
+			},
+		},
+		{
+			name: "revoke empty microVMID",
+			call: func() error {
+				_, err := svc.RevokeAccessToken(ctx, "", "tok-1")
+				return err
+			},
+		},
+		{
+			name: "revoke empty tokenID",
+			call: func() error {
+				_, err := svc.RevokeAccessToken(ctx, "aaa-111", "")
+				return err
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call()
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if _, ok := err.(*ArgError); !ok {
+				t.Errorf("expected *ArgError, got %T: %v", err, err)
+			}
+		})
 	}
 }
 
@@ -867,6 +1438,47 @@ func TestMicroVMs_ConsoleURL_EmptyID(t *testing.T) {
 	}
 }
 
+func TestMicroVMs_PortForwardURL(t *testing.T) {
+	setup()
+	defer teardown()
+
+	got, err := client.MicroVMs.PortForwardURL("aaa-111", 8080)
+	if err != nil {
+		t.Fatalf("PortForwardURL returned error: %v", err)
+	}
+	want := "ws://" + client.BaseURL.Host + "/v2/microvms/aaa-111/port_forward?port=8080"
+	if got != want {
+		t.Errorf("PortForwardURL = %q, expected %q", got, want)
+	}
+
+	got, err = NewClient(nil).MicroVMs.PortForwardURL("aaa-111", 80)
+	if err != nil {
+		t.Fatalf("PortForwardURL returned error: %v", err)
+	}
+	want = "wss://api.digitalocean.com/v2/microvms/aaa-111/port_forward?port=80"
+	if got != want {
+		t.Errorf("PortForwardURL = %q, expected %q", got, want)
+	}
+}
+
+func TestMicroVMs_PortForwardURL_InvalidArgs(t *testing.T) {
+	c := NewClient(nil)
+	for _, tc := range []struct {
+		id   string
+		port int
+	}{
+		{"aaa-111", 0},
+		{"aaa-111", 65536},
+		{"aaa-111", -1},
+		{"", 80},
+	} {
+		_, err := c.MicroVMs.PortForwardURL(tc.id, tc.port)
+		if _, ok := err.(*ArgError); !ok {
+			t.Errorf("PortForwardURL(%q, %d): expected *ArgError, got %T: %v", tc.id, tc.port, err, err)
+		}
+	}
+}
+
 func TestMarshalMicroVMConsoleResize(t *testing.T) {
 	got, err := MarshalMicroVMConsoleResize(24, 80)
 	if err != nil {
@@ -917,5 +1529,243 @@ func TestParseMicroVMConsoleControl_Unrecognized(t *testing.T) {
 	_, err := ParseMicroVMConsoleControl([]byte(`{"resize":{"rows":1,"cols":1}}`))
 	if err == nil {
 		t.Fatal("expected error for unrecognized control frame")
+	}
+}
+
+func TestMicroVMs_UploadFile(t *testing.T) {
+	setup()
+	defer teardown()
+
+	content := []byte("hello, microvm")
+	sum := sha256.Sum256(content)
+	digest := hex.EncodeToString(sum[:])
+
+	mux.HandleFunc("/v2/microvms/aaa-111/files", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPut)
+		q := r.URL.Query()
+		for k, want := range map[string]string{"path": "/app/config.json", "mode": "0600", "uid": "1000", "gid": "1000", "sha256": digest} {
+			if got := q.Get(k); got != want {
+				t.Errorf("query %s = %q, expected %q", k, got, want)
+			}
+		}
+		if got := r.Header.Get("Content-Type"); got != "application/octet-stream" {
+			t.Errorf("Content-Type = %q", got)
+		}
+		if r.ContentLength != int64(len(content)) {
+			t.Errorf("Content-Length = %d, expected %d", r.ContentLength, len(content))
+		}
+		body, _ := io.ReadAll(r.Body)
+		if !bytes.Equal(body, content) {
+			t.Errorf("body = %q, expected %q", body, content)
+		}
+		w.Header().Set("X-Checksum-Sha256", digest)
+		fmt.Fprintf(w, `{"path":"/app/config.json","size_bytes":%d,"sha256":%q,"mode":"0600","uid":1000,"gid":1000}`, len(content), digest)
+	})
+
+	uid, gid := uint32(1000), uint32(1000)
+	// A non-seekable reader: Size is what sets Content-Length.
+	body := io.MultiReader(bytes.NewReader(content[:5]), bytes.NewReader(content[5:]))
+	info, _, err := client.MicroVMs.UploadFile(ctx, "aaa-111", &MicroVMFileUploadRequest{
+		Path:   "/app/config.json",
+		Body:   body,
+		Size:   int64(len(content)),
+		Mode:   "0600",
+		UID:    &uid,
+		GID:    &gid,
+		SHA256: digest,
+	})
+	if err != nil {
+		t.Fatalf("MicroVMs.UploadFile returned error: %v", err)
+	}
+	expected := &MicroVMFileInfo{Path: "/app/config.json", SizeBytes: uint64(len(content)), SHA256: digest, Mode: "0600", UID: 1000, GID: 1000}
+	if !reflect.DeepEqual(info, expected) {
+		t.Errorf("MicroVMs.UploadFile returned %+v, expected %+v", info, expected)
+	}
+}
+
+func TestMicroVMs_UploadFile_InMemoryBodyNeedsNoSize(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/microvms/aaa-111/files", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPut)
+		if r.ContentLength != 3 {
+			t.Errorf("Content-Length = %d, expected 3", r.ContentLength)
+		}
+		if q := r.URL.Query(); q.Has("mode") || q.Has("uid") || q.Has("gid") || q.Has("sha256") {
+			t.Errorf("unexpected optional query params: %v", q)
+		}
+		fmt.Fprint(w, `{"path":"/tmp/x","size_bytes":3,"sha256":"abc","mode":"0644","uid":0,"gid":0}`)
+	})
+
+	info, _, err := client.MicroVMs.UploadFile(ctx, "aaa-111", &MicroVMFileUploadRequest{
+		Path: "/tmp/x",
+		Body: bytes.NewReader([]byte("abc")),
+	})
+	if err != nil {
+		t.Fatalf("MicroVMs.UploadFile returned error: %v", err)
+	}
+	if info.Mode != "0644" || info.SizeBytes != 3 {
+		t.Errorf("MicroVMs.UploadFile returned %+v", info)
+	}
+}
+
+func TestMicroVMs_UploadFile_EmptyBody(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/microvms/aaa-111/files", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPut)
+		if r.ContentLength != 0 {
+			t.Errorf("Content-Length = %d, expected 0", r.ContentLength)
+		}
+		if r.TransferEncoding != nil {
+			t.Errorf("unexpected Transfer-Encoding %v", r.TransferEncoding)
+		}
+		fmt.Fprint(w, `{"path":"/tmp/empty","size_bytes":0,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","mode":"0644","uid":0,"gid":0}`)
+	})
+
+	info, _, err := client.MicroVMs.UploadFile(ctx, "aaa-111", &MicroVMFileUploadRequest{Path: "/tmp/empty"})
+	if err != nil {
+		t.Fatalf("MicroVMs.UploadFile returned error: %v", err)
+	}
+	if info.SizeBytes != 0 {
+		t.Errorf("SizeBytes = %d, expected 0", info.SizeBytes)
+	}
+}
+
+func TestMicroVMs_UploadFile_ArgErrors(t *testing.T) {
+	setup()
+	defer teardown()
+
+	uid := uint32(1)
+	cases := map[string]struct {
+		id  string
+		req *MicroVMFileUploadRequest
+	}{
+		"empty id":        {"", &MicroVMFileUploadRequest{Path: "/x", Body: bytes.NewReader([]byte("a"))}},
+		"nil request":     {"aaa-111", nil},
+		"empty path":      {"aaa-111", &MicroVMFileUploadRequest{Body: bytes.NewReader([]byte("a"))}},
+		"negative size":   {"aaa-111", &MicroVMFileUploadRequest{Path: "/x", Body: bytes.NewReader([]byte("a")), Size: -1}},
+		"uid without gid": {"aaa-111", &MicroVMFileUploadRequest{Path: "/x", Body: bytes.NewReader([]byte("a")), UID: &uid}},
+		"unsized stream":  {"aaa-111", &MicroVMFileUploadRequest{Path: "/x", Body: io.MultiReader(bytes.NewReader([]byte("a")))}},
+	}
+	for name, tc := range cases {
+		if _, _, err := client.MicroVMs.UploadFile(ctx, tc.id, tc.req); err == nil {
+			t.Errorf("%s: expected an argument error", name)
+		} else if _, ok := err.(*ArgError); !ok {
+			t.Errorf("%s: expected *ArgError, got %T: %v", name, err, err)
+		}
+	}
+}
+
+func TestMicroVMs_UploadFile_ChecksumMismatch(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/microvms/aaa-111/files", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPut)
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		fmt.Fprint(w, `{"id":"CHECKSUM_MISMATCH","message":"body sha256 does not match"}`)
+	})
+
+	_, resp, err := client.MicroVMs.UploadFile(ctx, "aaa-111", &MicroVMFileUploadRequest{
+		Path: "/tmp/x", Body: bytes.NewReader([]byte("abc")), SHA256: "0000",
+	})
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if resp == nil || resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("expected a 422 response, got %+v", resp)
+	}
+	if !strings.Contains(err.Error(), "body sha256 does not match") {
+		t.Errorf("error = %v", err)
+	}
+}
+
+func TestMicroVMs_DownloadFile(t *testing.T) {
+	setup()
+	defer teardown()
+
+	content := []byte("downloaded bytes")
+	sum := sha256.Sum256(content)
+	digest := hex.EncodeToString(sum[:])
+
+	mux.HandleFunc("/v2/microvms/aaa-111/files", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodGet)
+		if got := r.URL.Query().Get("path"); got != "/etc/hostname" {
+			t.Errorf("query path = %q", got)
+		}
+		if got := r.Header.Get("Accept"); got != "application/octet-stream" {
+			t.Errorf("Accept = %q", got)
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", strconv.Itoa(len(content)))
+		w.Header().Set("X-Checksum-Sha256", digest)
+		w.Write(content)
+	})
+
+	dl, _, err := client.MicroVMs.DownloadFile(ctx, "aaa-111", "/etc/hostname")
+	if err != nil {
+		t.Fatalf("MicroVMs.DownloadFile returned error: %v", err)
+	}
+	defer dl.Body.Close()
+	if dl.SizeBytes != int64(len(content)) || dl.SHA256 != digest {
+		t.Errorf("download meta = %+v", dl)
+	}
+	got, err := io.ReadAll(dl.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	if !bytes.Equal(got, content) {
+		t.Errorf("body = %q, expected %q", got, content)
+	}
+}
+
+func TestMicroVMs_DownloadFile_ChecksumMismatch(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/microvms/aaa-111/files", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Checksum-Sha256", strings.Repeat("0", 64))
+		w.Write([]byte("not what was announced"))
+	})
+
+	dl, _, err := client.MicroVMs.DownloadFile(ctx, "aaa-111", "/etc/hostname")
+	if err != nil {
+		t.Fatalf("MicroVMs.DownloadFile returned error: %v", err)
+	}
+	defer dl.Body.Close()
+	_, err = io.ReadAll(dl.Body)
+	if !errors.Is(err, ErrMicroVMFileChecksum) {
+		t.Fatalf("expected ErrMicroVMFileChecksum, got %v", err)
+	}
+}
+
+func TestMicroVMs_DownloadFile_APIError(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/microvms/aaa-111/files", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		fmt.Fprint(w, `{"id":"NOT_A_REGULAR_FILE","message":"path is a directory"}`)
+	})
+
+	dl, resp, err := client.MicroVMs.DownloadFile(ctx, "aaa-111", "/etc")
+	if err == nil {
+		dl.Body.Close()
+		t.Fatal("expected an error")
+	}
+	if resp == nil || resp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected a 409 response, got %+v", resp)
+	}
+	if dl != nil {
+		t.Errorf("expected nil download on error, got %+v", dl)
+	}
+
+	for name, args := range map[string][2]string{"empty id": {"", "/x"}, "empty path": {"aaa-111", ""}} {
+		if _, _, err := client.MicroVMs.DownloadFile(ctx, args[0], args[1]); err == nil {
+			t.Errorf("%s: expected an argument error", name)
+		}
 	}
 }
