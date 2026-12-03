@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -327,5 +328,103 @@ func TestNewClientTokenAndURLFromEnvironment(t *testing.T) {
 	}
 	if auth != "Bearer env-token" {
 		t.Errorf("Authorization = %q", auth)
+	}
+}
+
+func TestCreateSendsMountsAndChecksThem(t *testing.T) {
+	a, c := newAPI(t)
+	a.handlers["POST /v2/sandboxes"] = reply(201, `{"sandbox":`+raw("sb-1", godo.SandboxStateRunning)+`}`)
+	ctx := context.Background()
+
+	mount := godo.SandboxMount{
+		Path: "/workspace/data", Bucket: "my-bucket", Prefix: "data/2026",
+		Endpoint: "https://nyc3.digitaloceanspaces.com", ReadOnly: true, AccessKey: "AK", SecretKey: "SK",
+	}
+	if _, err := c.Create(ctx, &sandbox.CreateParams{Mounts: []godo.SandboxMount{mount}}); err != nil {
+		t.Fatal(err)
+	}
+	mounts, _ := a.bodies[0]["mounts"].([]any)
+	if len(mounts) != 1 {
+		t.Fatalf("mounts not sent: %+v", a.bodies[0])
+	}
+	m, _ := mounts[0].(map[string]any)
+	if m["path"] != "/workspace/data" || m["bucket"] != "my-bucket" || m["read_only"] != true || m["secret_key"] != "SK" {
+		t.Errorf("mount body = %+v", m)
+	}
+
+	bad := map[string]*sandbox.CreateParams{
+		"outside workspace": {Mounts: []godo.SandboxMount{{Path: "/data", Bucket: "b", Endpoint: "https://x", AccessKey: "a", SecretKey: "s"}}},
+		"workspace itself":  {Mounts: []godo.SandboxMount{{Path: "/workspace", Bucket: "b", Endpoint: "https://x", AccessKey: "a", SecretKey: "s"}}},
+		"bucket path":       {Mounts: []godo.SandboxMount{{Path: "/workspace/d", Bucket: "b/p", Endpoint: "https://x", AccessKey: "a", SecretKey: "s"}}},
+		"http endpoint":     {Mounts: []godo.SandboxMount{{Path: "/workspace/d", Bucket: "b", Endpoint: "http://x", AccessKey: "a", SecretKey: "s"}}},
+		"no keys":           {Mounts: []godo.SandboxMount{{Path: "/workspace/d", Bucket: "b", Endpoint: "https://x"}}},
+		"with restore":      {RestoreFromSnapshotID: "s", Mounts: []godo.SandboxMount{mount}},
+		"too many":          {Mounts: make([]godo.SandboxMount, 9)},
+	}
+	for name, p := range bad {
+		n := len(a.bodies)
+		if _, err := c.Create(ctx, p); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+		if len(a.bodies) != n {
+			t.Errorf("%s: a request was sent", name)
+		}
+	}
+}
+
+func TestRollbackSendsTheSnapshotAndUpdatesInfo(t *testing.T) {
+	a, c := newAPI(t)
+	a.handlers["POST /v2/sandboxes"] = reply(201, `{"sandbox":`+raw("sb-1", godo.SandboxStateRunning)+`}`)
+	a.handlers["POST /v2/sandboxes/sb-1/rollback"] = reply(200, `{"sandbox":`+raw("sb-1", godo.SandboxStateRunning)+`}`)
+	ctx := context.Background()
+	sb, err := c.Create(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sb.Rollback(ctx, "snap-1"); err != nil {
+		t.Fatal(err)
+	}
+	if a.bodies[1]["snapshot_id"] != "snap-1" {
+		t.Errorf("body = %+v", a.bodies[1])
+	}
+	n := len(a.calls)
+	if err := sb.Rollback(ctx, ""); err == nil || len(a.calls) != n {
+		t.Errorf("empty snapshot id: err %v, requests %d", err, len(a.calls)-n)
+	}
+}
+
+func TestForkReturnsEachResultInOrder(t *testing.T) {
+	a, c := newAPI(t)
+	a.handlers["POST /v2/sandboxes"] = reply(201, `{"sandbox":`+raw("sb-1", godo.SandboxStateRunning)+`}`)
+	a.handlers["POST /v2/sandboxes/sb-1/fork"] = reply(201, `{"forks":[
+		{"sandbox":{"sandbox_id":"sb-2","state":"SANDBOX_STATE_RUNNING","size_slug":"mars-2vcpu-4gb","created_at":"2026-11-20T12:00:00Z","snapshot_id":"snap-9"}},
+		{"error":{"id":"too_many_requests","message":"The team is at its sandbox limit."}}]}`)
+	ctx := context.Background()
+	sb, err := c.Create(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := sb.Fork(ctx, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.bodies[1]["count"] != float64(2) {
+		t.Errorf("body = %+v", a.bodies[1])
+	}
+	if len(res) != 2 || res[0].Err != nil || res[0].Sandbox == nil || res[0].Sandbox.ID() != "sb-2" || res[0].SnapshotID != "snap-9" {
+		t.Fatalf("first fork = %+v", res[0])
+	}
+	if res[0].Sandbox.Template() != "coding-base" {
+		t.Errorf("fork template = %q", res[0].Sandbox.Template())
+	}
+	var fe *sandbox.ForkError
+	if res[1].Sandbox != nil || !errors.As(res[1].Err, &fe) || fe.ID != "too_many_requests" {
+		t.Errorf("second fork = %+v", res[1])
+	}
+	for _, n := range []int{0, 5} {
+		before := len(a.calls)
+		if _, err := sb.Fork(ctx, n); err == nil || len(a.calls) != before {
+			t.Errorf("count %d: err %v", n, err)
+		}
 	}
 }
