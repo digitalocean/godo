@@ -109,11 +109,14 @@ type ForkError struct {
 
 func (e *ForkError) Error() string { return "sandbox: fork failed: " + e.Message + " (" + e.ID + ")" }
 
-// Fork starts count (1 to 4) new sandboxes from the current state of this one,
-// which must be running or paused. The results come back in order; check each
+// Fork starts count (1 to 4; 0 means 1) new sandboxes from the current state of
+// this one, which must be running or paused. The results come back in order; check each
 // Err, because a fork can fail while the others start. Retrying creates new
 // forks.
 func (s *Sandbox) Fork(ctx context.Context, count int) ([]ForkResult, error) {
+	if count == 0 {
+		count = 1
+	}
 	res, _, err := s.client.API.Sandboxes.Fork(ctx, s.Info.ID, count)
 	if err != nil {
 		return nil, err
