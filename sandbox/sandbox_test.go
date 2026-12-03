@@ -420,7 +420,16 @@ func TestForkReturnsEachResultInOrder(t *testing.T) {
 	if res[1].Sandbox != nil || !errors.As(res[1].Err, &fe) || fe.ID != "too_many_requests" {
 		t.Errorf("second fork = %+v", res[1])
 	}
-	for _, n := range []int{0, 5} {
+	// A zero count means one fork.
+	a.handlers["POST /v2/sandboxes/sb-1/fork"] = reply(201, `{"forks":[{"sandbox":{"sandbox_id":"sb-3","state":"SANDBOX_STATE_RUNNING","snapshot_id":"snap-9"}}]}`)
+	one, err := sb.Fork(ctx, 0)
+	if err != nil || len(one) != 1 {
+		t.Fatalf("Fork(0) = %v, %v", one, err)
+	}
+	if a.bodies[len(a.bodies)-1]["count"] != float64(1) {
+		t.Errorf("Fork(0) sent %+v", a.bodies[len(a.bodies)-1])
+	}
+	for _, n := range []int{-1, 5} {
 		before := len(a.calls)
 		if _, err := sb.Fork(ctx, n); err == nil || len(a.calls) != before {
 			t.Errorf("count %d: err %v", n, err)

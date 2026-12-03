@@ -276,7 +276,7 @@ Restores the sandbox to one of its own `COMPLETE` snapshots. It keeps its ID and
 ## 21. Fork
 
 ```go
-forks, err := sb.Fork(ctx, 2) // 1 to 4
+forks, err := sb.Fork(ctx, 2) // 1 to 4, 0 means 1
 for _, f := range forks { /* f.Sandbox or f.Err */ }
 ```
 
