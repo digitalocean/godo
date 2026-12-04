@@ -1,4 +1,4 @@
-// Command files works with files in the sandbox: make a directory, write, read,
+// Command files works with files in the sandbox: make a directory, upload, download,
 // list, move and remove.
 //
 //	go run ./examples/sandbox/06-files
@@ -10,8 +10,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/digitalocean/godo/sandbox"
 )
@@ -36,19 +38,20 @@ func main() {
 	}
 	fmt.Println("mkdir    : /workspace/demo")
 
-	// 3. Write a file.
-	info, err := sb.Files.Write(ctx, "/workspace/demo/hello.txt", []byte("hello files\n"))
+	// 3. Upload a file. The bytes go to the sandbox through DigitalOcean
+	// Spaces, so the same call also handles a file of up to 50 GiB.
+	up, err := sb.Files.Upload(ctx, "/workspace/demo/hello.txt", strings.NewReader("hello files\n"), nil)
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println("write    :", info.Path, info.BytesWritten, "bytes")
+	fmt.Println("upload   :", up.BytesWritten, "bytes, sha256", up.SHA256[:12])
 
-	// 4. Read it back.
-	data, err := sb.Files.Read(ctx, "/workspace/demo/hello.txt")
-	if err != nil {
+	// 4. Download it back into a buffer. The SHA-256 is checked on the way.
+	var data bytes.Buffer
+	if _, err := sb.Files.Download(ctx, "/workspace/demo/hello.txt", &data, nil); err != nil {
 		panic(err)
 	}
-	fmt.Printf("read     : %q\n", data)
+	fmt.Printf("download : %q\n", data.String())
 
 	// 5. Check that it exists.
 	ok, err := sb.Files.Exists(ctx, "/workspace/demo/hello.txt")

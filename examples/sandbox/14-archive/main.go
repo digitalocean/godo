@@ -1,6 +1,6 @@
 // Command archive moves a whole directory in and out of a sandbox as a tar
-// archive: WriteArchive uploads a tar into a directory, ReadArchive downloads a
-// directory or a file as a tar.
+// archive: Upload with IsArchive unpacks a tar into a directory, Download with
+// AsArchive downloads a directory as a tar.
 //
 //	go run ./examples/sandbox/14-archive
 //
@@ -55,11 +55,11 @@ func main() {
 	}
 
 	// 3. Upload: the tar is unpacked into the directory.
-	info, err := sb.Files.WriteArchive(ctx, "/workspace/project", buf.Bytes())
+	up, err := sb.Files.Upload(ctx, "/workspace/project", bytes.NewReader(buf.Bytes()), &sandbox.UploadOptions{IsArchive: true})
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println("uploaded :", info.Path, info.BytesWritten, "bytes")
+	fmt.Println("uploaded :", up.BytesWritten, "bytes")
 
 	// 4. Look at the files inside the sandbox and run one of them.
 	res, err := sb.Exec.RunShell(ctx, "cd /workspace/project && find . -type f | sort && python3 src/main.py", &sandbox.ExecOptions{Check: true})
@@ -69,14 +69,14 @@ func main() {
 	fmt.Print("in sandbox:\n", res.Stdout)
 
 	// 5. Download the directory as a tar.
-	data, err := sb.Files.ReadArchive(ctx, "/workspace/project")
-	if err != nil {
+	var data bytes.Buffer
+	if _, err := sb.Files.Download(ctx, "/workspace/project", &data, &sandbox.DownloadOptions{AsArchive: true}); err != nil {
 		panic(err)
 	}
-	fmt.Println("downloaded dir:", len(data), "bytes")
+	fmt.Println("downloaded dir:", data.Len(), "bytes")
 
 	// 6. List the entries of the tar you got back.
-	tr := tar.NewReader(bytes.NewReader(data))
+	tr := tar.NewReader(&data)
 	for {
 		h, err := tr.Next()
 		if err == io.EOF {
@@ -88,11 +88,4 @@ func main() {
 		fmt.Printf("  %s (%d bytes)\n", h.Name, h.Size)
 	}
 
-	// 7. ReadArchive needs a directory. A file path is rejected with 400; read a
-	// single file with Files.Read instead.
-	_, err = sb.Files.ReadArchive(ctx, "/workspace/project/README.md")
-	if !sandbox.IsInvalidRequest(err) {
-		panic(fmt.Sprintf("expected an invalid request error, got %v", err))
-	}
-	fmt.Println("file as tar: rejected,", err)
 }

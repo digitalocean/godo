@@ -52,8 +52,6 @@ type SandboxesService interface {
 	ListWorkspaces(context.Context, *SandboxWorkspaceListOptions) (*SandboxWorkspaceList, *Response, error)
 	DeleteWorkspace(context.Context, string) (*Response, error)
 
-	UploadFile(context.Context, string, *SandboxFileUploadRequest) (*SandboxFileUpload, *Response, error)
-	DownloadFile(context.Context, string, *SandboxFileDownloadRequest) ([]byte, *Response, error)
 	StartFileUpload(context.Context, string, *SandboxFileUploadStartRequest) (*SandboxFileUploadStarted, *Response, error)
 	CreateFileUploadPartURLs(context.Context, string, string, []int32) (*SandboxFilePartURLs, *Response, error)
 	CommitFileUpload(context.Context, string, string, string) (*SandboxFileUploadCommitted, *Response, error)

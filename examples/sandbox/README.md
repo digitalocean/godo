@@ -38,7 +38,7 @@ Run each from the repository root, for example `go run ./examples/sandbox/01-hel
 | [`11-cleanup`](11-cleanup/main.go) | Lists your sandboxes older than `MAX_AGE_HOURS`; deletes them with `DELETE=1` |
 | [`12-commands`](12-commands/main.go) | Background commands: start, list, attach by pid, kill, wait |
 | [`13-pty`](13-pty/main.go) | An interactive terminal: `Exec.Start` with a PTY, write, read, resize, exit |
-| [`14-archive`](14-archive/main.go) | `WriteArchive` and `ReadArchive`: a tar in and out of a directory |
+| [`14-archive`](14-archive/main.go) | `Upload` with `IsArchive` and `Download` with `AsArchive`: a tar in and out of a directory |
 | [`15-network`](15-network/main.go) | No internet access, a default sandbox, `EnvVars` as secrets |
 | [`16-client`](16-client/main.go) | A `Client` with an explicit token and API URL; wrapping a `godo.Client` |
 | [`17-shell`](17-shell/main.go) | Opens an interactive shell on your terminal and prints its exit code |
@@ -48,6 +48,7 @@ Run each from the repository root, for example `go run ./examples/sandbox/01-hel
 | [`21-fork`](21-fork/main.go) | `Fork`: start copies of a sandbox from its current state |
 | [`22-mounts`](22-mounts/main.go) | `Mounts`: a Spaces or S3 bucket mounted with FUSE (needs a bucket and keys) |
 | [`23-workspace`](23-workspace/main.go) | `WorkspaceID`: a persistent workspace that keeps files across sandboxes |
+| [`24-large-files`](24-large-files/main.go) | `Upload` and `Download` of a large file with progress, checked by SHA-256 |
 
 Every program that creates something deletes it at the end with `defer`. Each program is one `main` function with no helpers. A failed call is a plain `panic(err)`: panic runs the deferred cleanups, so sandboxes and snapshots are still deleted, and the error text of an API error already includes the request id. `09-errors` shows how to unwrap `*godo.ErrorResponse` to read the status and `RequestID` yourself.
 
@@ -117,8 +118,8 @@ Paused sandboxes keep their state but do not run commands. Expect `SANDBOX_STATE
 
 ```go
 sb.Files.MakeDir(ctx, "/workspace/demo")
-sb.Files.Write(ctx, "/workspace/demo/hello.txt", []byte("hello files\n"))
-sb.Files.Read(ctx, path); sb.Files.List(ctx, dir, nil); sb.Files.Exists(ctx, path)
+sb.Files.Upload(ctx, "/workspace/demo/hello.txt", strings.NewReader("hello files\n"), nil)
+sb.Files.Download(ctx, path, &buf, nil); sb.Files.List(ctx, dir, nil); sb.Files.Exists(ctx, path)
 sb.Files.Move(ctx, src, dst); sb.Files.Remove(ctx, path)
 ```
 
@@ -213,11 +214,11 @@ An empty argv with a PTY starts the default shell. Read the events in a goroutin
 ## 14. Archive
 
 ```go
-sb.Files.WriteArchive(ctx, "/workspace/project", tarBytes) // unpack a tar into a directory
-sb.Files.ReadArchive(ctx, "/workspace/project")            // download a directory as a tar
+sb.Files.Upload(ctx, "/workspace/project", tarReader, &sandbox.UploadOptions{IsArchive: true})   // unpack a tar into a directory
+sb.Files.Download(ctx, "/workspace/project", &buf, &sandbox.DownloadOptions{AsArchive: true})    // download a directory as a tar
 ```
 
-The program builds the tar with `archive/tar`, uploads it, checks the files with `find` and runs a script from it, then downloads the directory and lists the tar. `ReadArchive` needs a directory: a file path answers 400 "as_archive requires a directory path", so use `Files.Read` for one file.
+The program builds the tar with `archive/tar`, uploads it, checks the files with `find` and runs a script from it, then downloads the directory and lists the tar. `AsArchive` is for a directory; use a plain `Download` for one file.
 
 ## 15. Network
 
@@ -304,6 +305,15 @@ sb, err := c.Create(ctx, &sandbox.CreateParams{WorkspaceID: ws.ID()})
 
 A workspace is a persistent volume of 1 to 100 GiB. Attached to a sandbox it appears under `/workspace`, and its files outlive the sandbox. One sandbox uses it at a time, and it cannot be combined with `RestoreFromSnapshotID` or `Mounts`. After the sandbox is deleted the workspace is releasing for a moment: `WaitUntilAvailable` before you reuse or delete it, because deleting an attached workspace fails with a conflict. The example creates a workspace, writes a file from one sandbox, deletes that sandbox, reads the file from a second sandbox, then deletes both sandboxes and the workspace. `c.ListWorkspaces` pages through your workspaces, with an optional `State` filter.
 
+## 24. Large files
+
+```go
+res, err := sb.Files.Upload(ctx, "/workspace/large.bin", file, &sandbox.UploadOptions{OnProgress: func(done, total int64) { ... }})
+res, err = sb.Files.Download(ctx, "/workspace/large.bin", dst, &sandbox.DownloadOptions{OnProgress: ...})
+```
+
+`Upload` takes an `*os.File` (or anything with `ReadAt` and `Seek`), `Download` writes into any `io.Writer`. Both move a file of up to 50 GiB through DigitalOcean Spaces and check its SHA-256. The program takes a size in MiB (64 by default), uploads that many random bytes, downloads them again and prints the two SHA-256 values, which match. The result carries the `TransferID`: quote it when you ask support about a transfer.
+
 ## Known limits
 
 | Area | What happens | What to do |
@@ -311,7 +321,7 @@ A workspace is a persistent volume of 1 to 100 GiB. Attached to a sandbox it app
 | `Commands.Run` | Fails (not found) for a command that exits at once: output can only be read while it runs | Use `Exec.RunShell` for short commands |
 | `Command.WriteStdin` | 404 | Use `Exec.Start` for stdin (example 4) |
 | `Files` | Only paths under `/workspace` work | Use `/workspace` |
-| `Files.ReadArchive` | 400 for a file path | Use a directory; `Files.Read` for a file |
+| `Files.Download` with `AsArchive` | Meant for a directory | Plain `Download` for a file |
 | `Exec` timeout | A command that runs into its timeout answers 504 after about 10 seconds | Keep exec calls short; use `Commands.Start` for long jobs |
 | `Template.Delete` | 400 while a build is active | Wait for the build first |
 | Egress | Bare sandboxes accept only none or unrestricted | Host lists: use `Network` (see `19-egress`) |
