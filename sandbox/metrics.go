@@ -12,8 +12,8 @@ import (
 	"github.com/digitalocean/godo"
 )
 
-// DefaultInsightsRegion is the Insights cell used when Config.Region is empty.
-// Guest hostmetrics for this fleet are stored in mem1 today.
+// DefaultInsightsRegion is the Insights cell GetMetrics queries.
+// Guest hostmetrics for this fleet are stored in mem1.
 const DefaultInsightsRegion = "mem1"
 
 // Metric is one E2B-shaped sandbox metrics sample.
@@ -71,8 +71,6 @@ func (c *Client) GetMetrics(ctx context.Context, sandboxID string, params GetMet
 	if step <= 0 {
 		step = 30 * time.Second
 	}
-	region := c.region()
-
 	start := formatPromTime(params.Start)
 	end := formatPromTime(params.End)
 	stepStr := formatPromDuration(step)
@@ -97,7 +95,7 @@ func (c *Client) GetMetrics(ctx context.Context, sandboxID string, params GetMet
 		wg.Add(1)
 		go func(i int, nq namedQuery) {
 			defer wg.Done()
-			out, _, err := c.API.Insights.QueryRange(ctx, region, &godo.PromQueryRangeOptions{
+			out, _, err := c.API.Insights.QueryRange(ctx, DefaultInsightsRegion, &godo.PromQueryRangeOptions{
 				Query: nq.q,
 				Start: start,
 				End:   end,
@@ -120,13 +118,6 @@ func (c *Client) GetMetrics(ctx context.Context, sandboxID string, params GetMet
 	}
 
 	return assembleMetrics(results), nil
-}
-
-func (c *Client) region() string {
-	if c != nil && c.Region != "" {
-		return c.Region
-	}
-	return DefaultInsightsRegion
 }
 
 func formatPromTime(t time.Time) string {
