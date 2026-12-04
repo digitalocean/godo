@@ -18,8 +18,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/digitalocean/godo/sandbox"
 )
@@ -62,7 +64,7 @@ func main() {
 	fmt.Println("first sandbox  :", first.ID(), "workspace", first.WorkspaceID())
 
 	// 4. Write a file under /workspace.
-	if _, err := first.Files.Write(ctx, "/workspace/note.txt", []byte("saved in the workspace\n")); err != nil {
+	if _, err := first.Files.Upload(ctx, "/workspace/note.txt", strings.NewReader("saved in the workspace\n"), nil); err != nil {
 		panic(err)
 	}
 	fmt.Println("wrote          : /workspace/note.txt")
@@ -88,11 +90,11 @@ func main() {
 	fmt.Println("second sandbox :", second.ID(), "workspace", second.WorkspaceID())
 
 	// 8. Read the file back. It was written by a sandbox that no longer exists.
-	data, err := second.Files.Read(ctx, "/workspace/note.txt")
-	if err != nil {
+	var data bytes.Buffer
+	if _, err := second.Files.Download(ctx, "/workspace/note.txt", &data, nil); err != nil {
 		panic(err)
 	}
-	fmt.Printf("read           : %q\n", data)
+	fmt.Printf("read           : %q\n", data.String())
 
 	// 9. Delete the second sandbox. The deferred calls then wait for the
 	// release and delete the workspace.

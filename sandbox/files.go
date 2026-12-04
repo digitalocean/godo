@@ -1,10 +1,7 @@
 package sandbox
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"strings"
 	"time"
@@ -15,8 +12,8 @@ import (
 // Files reads and writes the files of one sandbox. Get it from Sandbox.Files.
 //
 // Paths are inside the sandbox workspace; relative paths are resolved from the
-// workspace root. Write, WriteArchive, Read and ReadArchive move up to
-// godo.SandboxFileMaxBytes (50 MiB) in one call.
+// workspace root. Upload and Download move a file of up to 50 GiB, streamed
+// through DigitalOcean Spaces (see transfers.go).
 type Files struct {
 	client    *Client
 	sandboxID string
@@ -77,14 +74,6 @@ func newFileEntry(e godo.SandboxFileEntry) *FileEntry {
 	}
 }
 
-// WriteInfo is the result of Write and WriteArchive.
-type WriteInfo struct {
-	// Path is the absolute path written to.
-	Path string
-	// BytesWritten is the number of bytes written.
-	BytesWritten int64
-}
-
 // ListFilesOptions are the options for List. Every field is optional.
 type ListFilesOptions struct {
 	// Depth is how many levels to list. 0 or 1 lists the directory's own
@@ -97,56 +86,6 @@ func checkPath(name, path string) error {
 		return errors.New("sandbox: " + name + " must not be empty")
 	}
 	return nil
-}
-
-// Write writes data to a file, replacing it if it exists and creating any
-// missing parent directories. The SHA-256 of data is sent, and the sandbox
-// checks it after the write.
-func (f *Files) Write(ctx context.Context, path string, data []byte) (*WriteInfo, error) {
-	return f.upload(ctx, path, data, false)
-}
-
-// WriteArchive extracts a tar archive into the directory dir.
-func (f *Files) WriteArchive(ctx context.Context, dir string, tar []byte) (*WriteInfo, error) {
-	return f.upload(ctx, dir, tar, true)
-}
-
-func (f *Files) upload(ctx context.Context, path string, data []byte, archive bool) (*WriteInfo, error) {
-	if err := checkPath("path", path); err != nil {
-		return nil, err
-	}
-	sum := sha256.Sum256(data)
-	out, _, err := f.client.API.Sandboxes.UploadFile(ctx, f.sandboxID, &godo.SandboxFileUploadRequest{
-		Path:      path,
-		Body:      bytes.NewReader(data),
-		IsArchive: archive,
-		SHA256:    hex.EncodeToString(sum[:]),
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &WriteInfo{Path: out.Path, BytesWritten: out.BytesWritten}, nil
-}
-
-// Read reads a file. The content is checked against the SHA-256 the sandbox
-// sends with it. Reading a directory fails: use ReadArchive.
-func (f *Files) Read(ctx context.Context, path string) ([]byte, error) {
-	return f.download(ctx, path, false)
-}
-
-// ReadArchive reads a file or a directory as a tar archive.
-func (f *Files) ReadArchive(ctx context.Context, path string) ([]byte, error) {
-	return f.download(ctx, path, true)
-}
-
-func (f *Files) download(ctx context.Context, path string, archive bool) ([]byte, error) {
-	if err := checkPath("path", path); err != nil {
-		return nil, err
-	}
-	data, _, err := f.client.API.Sandboxes.DownloadFile(ctx, f.sandboxID, &godo.SandboxFileDownloadRequest{
-		Path: path, AsArchive: archive,
-	})
-	return data, err
 }
 
 // List lists the entries of a directory. Symlinks are listed, not followed. A

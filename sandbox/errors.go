@@ -113,6 +113,10 @@ func IsTimeout(err error) bool {
 }
 
 func hasStatus(err error, status int) bool {
+	var te *TransferError
+	if errors.As(err, &te) && te.Status == status {
+		return true
+	}
 	var apiErr *godo.ErrorResponse
 	return errors.As(err, &apiErr) && apiErr.Response != nil && apiErr.Response.StatusCode == status
 }
