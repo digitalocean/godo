@@ -14,14 +14,13 @@ import (
 
 func TestGetMetricsAssemblesE2BShape(t *testing.T) {
 	a, c := newAPI(t)
-	c.Region = "ric1"
 	a.handlers["GET /v2/sandboxes/sb-1"] = reply(200, `{"sandbox":`+raw("sb-1", godo.SandboxStateRunning)+`}`)
 
 	start := time.Unix(1700000000, 0).UTC()
 	end := time.Unix(1700000060, 0).UTC()
 	ts0, ts1 := "1700000000", "1700000030"
 
-	a.handlers["GET /v2/insights/query/ric1/prom/api/v1/query_range"] = func(w http.ResponseWriter, r *http.Request) {
+	a.handlers["GET /v2/insights/query/mem1/prom/api/v1/query_range"] = func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query().Get("query")
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -94,10 +93,9 @@ func TestGetMetricsRequiresWindow(t *testing.T) {
 
 func TestGetMetricsByID(t *testing.T) {
 	a, c := newAPI(t)
-	c.Region = "ric1"
 	start := time.Unix(1700000000, 0).UTC()
 	end := time.Unix(1700000030, 0).UTC()
-	a.handlers["GET /v2/insights/query/ric1/prom/api/v1/query_range"] = func(w http.ResponseWriter, r *http.Request) {
+	a.handlers["GET /v2/insights/query/mem1/prom/api/v1/query_range"] = func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[]}}`)
 	}
