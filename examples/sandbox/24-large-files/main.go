@@ -45,6 +45,10 @@ func main() {
 	if _, err := io.CopyN(src, rand.Reader, int64(mib)<<20); err != nil {
 		panic(err)
 	}
+	// Go back to the start of the file: Upload reads from the current position.
+	if _, err := src.Seek(0, io.SeekStart); err != nil {
+		panic(err)
+	}
 
 	// 2. Make a client and a sandbox. The sandbox is deleted when main returns.
 	c, err := sandbox.NewClient(nil)
