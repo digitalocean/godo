@@ -12,8 +12,9 @@
 //	_ = sb.Pause(ctx)
 //	_ = sb.Resume(ctx)
 //
-//	_, err = sb.Files.Write(ctx, "/workspace/hello.txt", []byte("hello\n"))
-//	data, err := sb.Files.Read(ctx, "/workspace/hello.txt")
+//	_, err = sb.Files.Upload(ctx, "/workspace/hello.txt", strings.NewReader("hello\n"), nil)
+//	var buf bytes.Buffer
+//	_, err = sb.Files.Download(ctx, "/workspace/hello.txt", &buf, nil)
 //
 //	res, err := sb.Exec.RunShell(ctx, "cat /workspace/hello.txt", nil)
 //	fmt.Print(res.Stdout, res.ExitCode, res.OK)
