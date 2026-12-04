@@ -102,6 +102,10 @@ type CreateParams struct {
 	// time. It needs at least one of AllowHosts, AllowIPs or VPCUUID, and it
 	// cannot be combined with AllowInternetAccess false.
 	Network *godo.SandboxNetwork
+	// WorkspaceID attaches a persistent workspace (see CreateWorkspace) that
+	// is available: its files appear under /workspace and outlive the sandbox.
+	// It cannot be combined with RestoreFromSnapshotID or Mounts.
+	WorkspaceID string
 }
 
 // Create creates a sandbox. It returns once the sandbox is running. A nil
@@ -162,6 +166,14 @@ func (c *Client) Create(ctx context.Context, params *CreateParams) (*Sandbox, er
 	if size == "" {
 		size = DefaultSize
 	}
+	if params.WorkspaceID != "" {
+		if restore {
+			return nil, errors.New("sandbox: WorkspaceID cannot be combined with RestoreFromSnapshotID")
+		}
+		if len(params.Mounts) > 0 {
+			return nil, errors.New("sandbox: WorkspaceID cannot be combined with Mounts")
+		}
+	}
 	if len(params.Mounts) > 0 {
 		if restore {
 			return nil, errors.New("sandbox: Mounts cannot be combined with RestoreFromSnapshotID")
@@ -186,6 +198,7 @@ func (c *Client) Create(ctx context.Context, params *CreateParams) (*Sandbox, er
 		RestoreFromSnapshotID: params.RestoreFromSnapshotID,
 		Mounts:                params.Mounts,
 		Network:               params.Network,
+		WorkspaceID:           params.WorkspaceID,
 	})
 	if err != nil {
 		return nil, err
