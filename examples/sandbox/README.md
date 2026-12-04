@@ -47,6 +47,7 @@ Run each from the repository root, for example `go run ./examples/sandbox/01-hel
 | [`20-rollback`](20-rollback/main.go) | `Rollback`: put a sandbox back to a snapshot, same ID |
 | [`21-fork`](21-fork/main.go) | `Fork`: start copies of a sandbox from its current state |
 | [`22-mounts`](22-mounts/main.go) | `Mounts`: a Spaces or S3 bucket mounted with FUSE (needs a bucket and keys) |
+| [`23-workspace`](23-workspace/main.go) | `WorkspaceID`: a persistent workspace that keeps files across sandboxes |
 
 Every program that creates something deletes it at the end with `defer`. Each program is one `main` function with no helpers. A failed call is a plain `panic(err)`: panic runs the deferred cleanups, so sandboxes and snapshots are still deleted, and the error text of an API error already includes the request id. `09-errors` shows how to unwrap `*godo.ErrorResponse` to read the status and `RequestID` yourself.
 
@@ -292,6 +293,16 @@ sb, err := c.Create(ctx, &sandbox.CreateParams{Mounts: []godo.SandboxMount{
 ```
 
 Mounts a Spaces or S3 bucket with FUSE before create returns. Up to 8. The example mounts the same bucket twice, at `/workspace/readonly` (`ReadOnly` true) and `/workspace/readwrite`, then: writing to the read-only mount fails, writing to the read-write mount works, `ls` shows the file, `rm` removes it, and the sandbox is deleted. The path is a plain absolute path below `/workspace`, the bucket is the name only, the endpoint is an `https://` URL and a prefix limits a mount to a folder. The keys are used for the mount only and are never returned. Your team must be enrolled for S3 mounts, and mounts cannot be combined with a snapshot restore. The example needs `SPACES_BUCKET`, `SPACES_ENDPOINT`, `SPACES_ACCESS_KEY` and `SPACES_SECRET_KEY` (and optionally `SPACES_PREFIX`), and exits with a note when they are not set. It writes one small file to your bucket and removes it.
+
+## 23. Workspace
+
+```go
+ws, err := c.CreateWorkspace(ctx, sandbox.CreateWorkspaceParams{SizeLimitGiB: 1})
+err = ws.WaitUntilAvailable(ctx, nil)
+sb, err := c.Create(ctx, &sandbox.CreateParams{WorkspaceID: ws.ID()})
+```
+
+A workspace is a persistent volume of 1 to 100 GiB. Attached to a sandbox it appears under `/workspace`, and its files outlive the sandbox. One sandbox uses it at a time, and it cannot be combined with `RestoreFromSnapshotID` or `Mounts`. After the sandbox is deleted the workspace is releasing for a moment: `WaitUntilAvailable` before you reuse or delete it, because deleting an attached workspace fails with a conflict. The example creates a workspace, writes a file from one sandbox, deletes that sandbox, reads the file from a second sandbox, then deletes both sandboxes and the workspace. `c.ListWorkspaces` pages through your workspaces, with an optional `State` filter.
 
 ## Known limits
 

@@ -46,6 +46,10 @@ func (s *Sandbox) State() godo.SandboxState { return s.Info.State }
 // Template is the name of the template the sandbox was created from.
 func (s *Sandbox) Template() string { return s.Info.Template }
 
+// WorkspaceID is the ID of the persistent workspace attached to the sandbox,
+// or empty.
+func (s *Sandbox) WorkspaceID() string { return s.Info.WorkspaceID }
+
 // Refresh reads the sandbox again.
 func (s *Sandbox) Refresh(ctx context.Context) error {
 	info, _, err := s.client.API.Sandboxes.Get(ctx, s.Info.ID)
