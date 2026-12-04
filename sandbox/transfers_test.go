@@ -913,3 +913,17 @@ func TestTransferErrorStatusesAreReachableThroughTheHelpers(t *testing.T) {
 		t.Error("IsTooLarge matched a 404")
 	}
 }
+
+func TestClientFilesNeedsNoLookupOfTheSandbox(t *testing.T) {
+	recordSleeps(t)
+	f := newFakeTransfers(t)
+	api, err := godo.New(nil, godo.SetBaseURL(f.srv.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the fake serves GET /v2/sandboxes/sb-1, but Files must not call it
+	files := (&sandbox.Client{API: api}).Files("sb-1")
+	if _, err := files.Upload(context.Background(), "/p", strings.NewReader("abcd"), nil); err != nil {
+		t.Fatal(err)
+	}
+}

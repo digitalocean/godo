@@ -165,6 +165,12 @@ func (c *Client) Get(ctx context.Context, id string) (*Sandbox, error) {
 	return newSandbox(c, *info), nil
 }
 
+// Files returns the Files of the sandbox with the given ID, without fetching
+// the sandbox. Use it when you already have the ID and only move files.
+func (c *Client) Files(sandboxID string) *Files {
+	return &Files{client: c, sandboxID: sandboxID}
+}
+
 // Connect fetches a sandbox by ID and resumes it if it is paused.
 func (c *Client) Connect(ctx context.Context, id string) (*Sandbox, error) {
 	sb, err := c.Get(ctx, id)
