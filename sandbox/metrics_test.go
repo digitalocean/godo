@@ -91,3 +91,22 @@ func TestGetMetricsRequiresWindow(t *testing.T) {
 		t.Fatal("expected error for empty window")
 	}
 }
+
+func TestGetMetricsByID(t *testing.T) {
+	a, c := newAPI(t)
+	c.Region = "ric1"
+	start := time.Unix(1700000000, 0).UTC()
+	end := time.Unix(1700000030, 0).UTC()
+	a.handlers["GET /v2/insights/query/ric1/prom/api/v1/query_range"] = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[]}}`)
+	}
+	// By-id must not call sandboxes.Get.
+	got, err := c.GetMetrics(context.Background(), "sb-orphan", sandbox.GetMetricsParams{Start: start, End: end})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("got %d metrics, want 0", len(got))
+	}
+}

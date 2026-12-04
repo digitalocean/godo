@@ -31,7 +31,7 @@ type Config struct {
 	// https://api.digitalocean.com.
 	APIURL string
 	// Region is the Insights cell for GetMetrics. Defaults to
-	// DefaultInsightsRegion (ric1).
+	// DefaultInsightsRegion (mem1).
 	Region string
 }
 

@@ -13,8 +13,9 @@ import (
 )
 
 // DefaultInsightsRegion is the Insights cell used when Config.Region is empty.
-// Guest hostmetrics for this fleet are stored in ric1 today.
-const DefaultInsightsRegion = "ric1"
+// Guest hostmetrics for this fleet are stored in mem1 today; override per call
+// or via Config.Region / DIGITALOCEAN_INSIGHTS_REGION.
+const DefaultInsightsRegion = "mem1"
 
 // Metric is one E2B-shaped sandbox metrics sample.
 type Metric struct {
@@ -47,12 +48,28 @@ type GetMetricsParams struct {
 // GetMetrics returns E2B-shaped host metrics for this sandbox from Insights
 // PromQL. The token needs insights:read or monitoring:read. An empty window
 // returns an empty slice.
+//
+// Also available as Client.GetMetrics(ctx, sandboxID, params) without fetching
+// the sandbox first (same dual shape as Pause/Kill).
 func (s *Sandbox) GetMetrics(ctx context.Context, params GetMetricsParams) ([]Metric, error) {
+	if s == nil || s.Info.ID == "" {
+		return nil, fmt.Errorf("sandbox: sandbox id is required")
+	}
+	return s.client.GetMetrics(ctx, s.Info.ID, params)
+}
+
+// GetMetrics returns E2B-shaped host metrics for sandboxID from Insights
+// PromQL without fetching the sandbox. The token needs insights:read or
+// monitoring:read. An empty window returns an empty slice.
+func (c *Client) GetMetrics(ctx context.Context, sandboxID string, params GetMetricsParams) ([]Metric, error) {
 	if params.Start.IsZero() || params.End.IsZero() {
 		return nil, fmt.Errorf("sandbox: GetMetrics requires Start and End")
 	}
 	if !params.End.After(params.Start) {
 		return nil, fmt.Errorf("sandbox: GetMetrics End must be after Start")
+	}
+	if sandboxID == "" {
+		return nil, fmt.Errorf("sandbox: sandbox id is required")
 	}
 	step := params.Step
 	if step <= 0 {
@@ -60,11 +77,7 @@ func (s *Sandbox) GetMetrics(ctx context.Context, params GetMetricsParams) ([]Me
 	}
 	region := params.Region
 	if region == "" {
-		region = s.client.region()
-	}
-	id := s.Info.ID
-	if id == "" {
-		return nil, fmt.Errorf("sandbox: sandbox id is required")
+		region = c.region()
 	}
 
 	start := formatPromTime(params.Start)
@@ -76,11 +89,11 @@ func (s *Sandbox) GetMetrics(ctx context.Context, params GetMetricsParams) ([]Me
 		q   string
 	}
 	queries := []namedQuery{
-		{"cpu_count", metricSelector("do.mars.system.cpu.logical.count", id)},
-		{"cpu_util", metricSelector("do.mars.system.cpu.utilization", id)},
-		{"mem_usage", metricSelector("do.mars.system.memory.usage", id)},
-		{"mem_util", metricSelector("do.mars.system.memory.utilization", id)},
-		{"fs_usage", metricSelector("do.mars.system.filesystem.usage", id)},
+		{"cpu_count", metricSelector("do.mars.system.cpu.logical.count", sandboxID)},
+		{"cpu_util", metricSelector("do.mars.system.cpu.utilization", sandboxID)},
+		{"mem_usage", metricSelector("do.mars.system.memory.usage", sandboxID)},
+		{"mem_util", metricSelector("do.mars.system.memory.utilization", sandboxID)},
+		{"fs_usage", metricSelector("do.mars.system.filesystem.usage", sandboxID)},
 	}
 
 	results := make(map[string]*godo.PromQueryRangeResponse, len(queries))
@@ -91,7 +104,7 @@ func (s *Sandbox) GetMetrics(ctx context.Context, params GetMetricsParams) ([]Me
 		wg.Add(1)
 		go func(i int, nq namedQuery) {
 			defer wg.Done()
-			out, _, err := s.client.API.Insights.QueryRange(ctx, region, &godo.PromQueryRangeOptions{
+			out, _, err := c.API.Insights.QueryRange(ctx, region, &godo.PromQueryRangeOptions{
 				Query: nq.q,
 				Start: start,
 				End:   end,
