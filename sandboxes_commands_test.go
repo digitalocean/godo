@@ -197,3 +197,28 @@ func TestSandboxes_SignalAndStdin(t *testing.T) {
 		t.Errorf("bodies = %+v, expected %+v", bodies, want)
 	}
 }
+
+func TestSandboxes_StartCommandWait(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/sandboxes/sb-1/commands", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPost)
+		if r.URL.Query().Get("wait") != "true" {
+			t.Errorf("wait = %q", r.URL.Query().Get("wait"))
+		}
+		fmt.Fprint(w, `{"pid":7,"stdout":"aGkK","stderr":"","exit_code":3,"timed_out":true,"stdout_truncated":true,"stderr_truncated":false}`)
+	})
+
+	got, _, err := client.Sandboxes.StartCommandWait(ctx, "sb-1", &SandboxCommandStartRequest{Cmd: "bash", TimeoutSeconds: 900})
+	want := &SandboxCommandResult{PID: 7, Stdout: []byte("hi\n"), Stderr: []byte{}, ExitCode: 3, TimedOut: true, StdoutTruncated: true}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("StartCommandWait = %+v, %v; expected %+v", got, err, want)
+	}
+	if _, _, err := client.Sandboxes.StartCommandWait(ctx, "sb-1", &SandboxCommandStartRequest{Cmd: "x", TimeoutSeconds: 901}); err == nil {
+		t.Error("timeout above 900 returned no error")
+	}
+	if _, _, err := client.Sandboxes.StartCommandWait(ctx, "sb-1", &SandboxCommandStartRequest{}); err == nil {
+		t.Error("empty command returned no error")
+	}
+}

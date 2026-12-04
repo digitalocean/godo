@@ -81,6 +81,66 @@ func TestRunStartsBashAndCollectsOutput(t *testing.T) {
 	}
 }
 
+func TestRunWithoutCallbacksUsesOneWaitRequest(t *testing.T) {
+	a, sb := sandboxWithCommands(t)
+	a.handlers["POST /v2/sandboxes/sb-1/commands"] = reply(200,
+		`{"pid":9,"stdout":"`+enc([]byte("hi\n"))+`","stderr":"","exit_code":0,"timed_out":false,"stdout_truncated":true}`)
+
+	res, err := sb.Commands.Run(context.Background(), "echo hi", &sandbox.RunOptions{TimeoutSeconds: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.OK || res.PID != 9 || res.Stdout != "hi\n" || res.TimedOut || !res.StdoutTruncated {
+		t.Errorf("result = %+v", res)
+	}
+	if len(a.bodies) != 2 || a.bodies[1]["timeout_seconds"] != "5" {
+		t.Errorf("bodies = %+v", a.bodies)
+	}
+
+	a.handlers["POST /v2/sandboxes/sb-1/commands"] = reply(200, `{"pid":10,"exit_code":137,"timed_out":true}`)
+	res, err = sb.Commands.Run(context.Background(), "sleep 9", nil)
+	if err != nil || res.OK || !res.TimedOut || res.ExitCode != 137 {
+		t.Errorf("timeout result = %+v, %v", res, err)
+	}
+	if _, err := sb.Commands.Run(context.Background(), "x", &sandbox.RunOptions{TimeoutSeconds: 901}); err == nil {
+		t.Error("timeout above 900 returned no error")
+	}
+}
+
+func TestRunFallsBackWhenWaitIsUnavailable(t *testing.T) {
+	a, sb := sandboxWithCommands(t)
+	posts := 0
+	a.handlers["POST /v2/sandboxes/sb-1/commands"] = func(w http.ResponseWriter, r *http.Request) {
+		posts++
+		if r.URL.Query().Get("wait") == "true" {
+			reply(400, `{"id":"invalid_request","message":"wait=true is unavailable for this sandbox; upgrade the guest image","request_id":"r"}`)(w, r)
+			return
+		}
+		reply(200, `{"pid":42}`)(w, r)
+	}
+	a.handlers["GET /v2/sandboxes/sb-1/commands/42/stream"] = reply(200,
+		ev(`{"started":{"pid":42}}`)+stdout([]byte("hi\n"))+exit(0, "exited"))
+
+	for i := 0; i < 2; i++ {
+		res, err := sb.Commands.Run(context.Background(), "echo hi", nil)
+		if err != nil || res.Stdout != "hi\n" || !res.OK {
+			t.Fatalf("run %d = %+v, %v", i, res, err)
+		}
+	}
+	if posts != 3 { // wait probe + start, then start only
+		t.Errorf("posts = %d, expected 3", posts)
+	}
+}
+
+func TestRunOtherBadRequestsStillFail(t *testing.T) {
+	a, sb := sandboxWithCommands(t)
+	a.handlers["POST /v2/sandboxes/sb-1/commands"] = reply(400, `{"id":"invalid_request","message":"cmd is bad","request_id":"r"}`)
+	_, err := sb.Commands.Run(context.Background(), "x", nil)
+	if err == nil || !sandbox.IsInvalidRequest(err) {
+		t.Errorf("err = %v", err)
+	}
+}
+
 func TestWaitKeepsAMultiByteCharacterTogether(t *testing.T) {
 	a, sb := sandboxWithCommands(t)
 	bytes := []byte("héllo") // é is two bytes

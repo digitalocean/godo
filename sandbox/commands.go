@@ -7,6 +7,7 @@ import (
 	"io"
 	"iter"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/digitalocean/godo"
@@ -17,6 +18,9 @@ import (
 type Commands struct {
 	client    *Client
 	sandboxID string
+	// noWait is set once the API says wait=true is unavailable for this
+	// sandbox, so later Runs skip the probe.
+	noWait atomic.Bool
 }
 
 // CommandInfo is a command that is running.
@@ -70,6 +74,13 @@ type Result struct {
 	Status string
 	// Error is set when the process failed abnormally.
 	Error string
+	// TimedOut is true when the command hit its timeout and was killed. Set
+	// only by a Run without callbacks.
+	TimedOut bool
+	// StdoutTruncated and StderrTruncated are true when the output passed the
+	// 1 MiB cap and was cut. Set only by a Run without callbacks.
+	StdoutTruncated bool
+	StderrTruncated bool
 }
 
 // EventType tells the kind of an Event.
@@ -123,12 +134,66 @@ func (c *Commands) Start(ctx context.Context, cmd string, opts *StartOptions) (*
 // Run runs a shell command (bash -lc <command>) and waits for it to exit. A
 // non-zero exit code is returned in the Result, not as an error.
 //
-// Output can only be read while the command runs, so a command that exits
-// before the stream attaches fails with an error for which IsNotFound is true.
+// Without OnStdout and OnStderr, Run makes one request that blocks until the
+// command exits (wait=true), so instant commands work. Output is capped at
+// 1 MiB per stream (see Result.StdoutTruncated), a zero TimeoutSeconds means 60
+// and more than 900 is an error. With a callback set, Run starts the command and
+// streams its output, which can only be read while the command runs: one that
+// exits before the stream attaches fails with an error for which IsNotFound is
+// true. If the API reports wait=true is unavailable for the sandbox (older guest
+// image), Run falls back to the streaming path and remembers it for this sandbox.
 func (c *Commands) Run(ctx context.Context, command string, opts *RunOptions) (*Result, error) {
 	if opts == nil {
 		opts = &RunOptions{}
 	}
+	if opts.OnStdout == nil && opts.OnStderr == nil && !c.noWait.Load() {
+		if strings.TrimSpace(command) == "" {
+			return nil, errors.New("sandbox: command must not be empty")
+		}
+		if opts.TimeoutSeconds < 0 || opts.TimeoutSeconds > godo.SandboxCommandWaitMaxTimeoutSeconds {
+			return nil, fmt.Errorf("sandbox: TimeoutSeconds must be between 0 and %d", godo.SandboxCommandWaitMaxTimeoutSeconds)
+		}
+		r, _, err := c.client.API.Sandboxes.StartCommandWait(ctx, c.sandboxID, &godo.SandboxCommandStartRequest{
+			Cmd:            "bash",
+			Args:           []string{"-lc", command},
+			Cwd:            opts.Cwd,
+			EnvVars:        opts.EnvVars,
+			TimeoutSeconds: opts.TimeoutSeconds,
+		})
+		if err != nil {
+			if !isWaitUnavailable(err) {
+				return nil, err
+			}
+			c.noWait.Store(true)
+			return c.runStreamed(ctx, command, opts)
+		}
+		res := &Result{
+			PID:             r.PID,
+			OK:              r.ExitCode == 0 && !r.TimedOut,
+			ExitCode:        r.ExitCode,
+			Stdout:          string(r.Stdout),
+			Stderr:          string(r.Stderr),
+			Status:          "exited",
+			TimedOut:        r.TimedOut,
+			StdoutTruncated: r.StdoutTruncated,
+			StderrTruncated: r.StderrTruncated,
+		}
+		if r.TimedOut {
+			res.Status = "timed_out"
+		}
+		return res, nil
+	}
+	return c.runStreamed(ctx, command, opts)
+}
+
+// isWaitUnavailable reports whether err is the 400 the API returns when the
+// sandbox's guest image does not support wait=true.
+func isWaitUnavailable(err error) bool {
+	return IsInvalidRequest(err) && strings.Contains(err.Error(), "wait=true is unavailable")
+}
+
+// runStreamed starts the command, then attaches to its output stream.
+func (c *Commands) runStreamed(ctx context.Context, command string, opts *RunOptions) (*Result, error) {
 	cmd, err := c.Start(ctx, "bash", &StartOptions{
 		Args:           []string{"-lc", command},
 		Cwd:            opts.Cwd,
