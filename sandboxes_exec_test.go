@@ -2,11 +2,13 @@ package godo
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestSandboxes_StartExec(t *testing.T) {
@@ -182,5 +184,76 @@ func TestSandboxes_WriteExecStdinAndResize(t *testing.T) {
 	}
 	if _, err := client.Sandboxes.ResizeExec(ctx, "sb-1", "", 1, 1); err == nil {
 		t.Error("an empty exec id returned no error")
+	}
+}
+
+func TestSandboxes_StartExec_timeoutWhenNoResponse(t *testing.T) {
+	setup()
+	defer teardown()
+	prev := sandboxExecGrace
+	sandboxExecGrace = 50 * time.Millisecond
+	defer func() { sandboxExecGrace = prev }()
+
+	// The API accepts the request and never answers, as a stuck gateway does.
+	release := make(chan struct{})
+	defer close(release)
+	mux.HandleFunc("/v2/sandboxes/sb-1/exec", func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	})
+
+	start := time.Now()
+	_, _, err := client.Sandboxes.StartExec(ctx, "sb-1", &SandboxExecStartRequest{Argv: []string{"sleep", "30"}, TimeoutSeconds: 1})
+	var te *SandboxExecTimeoutError
+	if !errors.As(err, &te) || te.TimeoutSeconds != 1 {
+		t.Fatalf("err = %v, want *SandboxExecTimeoutError", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("gave up after %v, want about 1 s", d)
+	}
+}
+
+func TestSandboxes_StartExec_timeoutWhenStreamGoesQuiet(t *testing.T) {
+	setup()
+	defer teardown()
+	prev := sandboxExecGrace
+	sandboxExecGrace = 50 * time.Millisecond
+	defer func() { sandboxExecGrace = prev }()
+
+	mux.HandleFunc("/v2/sandboxes/sb-1/exec", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"result":{"stdout":"`+b64("hi")+`"}}`+"\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+
+	stream, _, err := client.Sandboxes.StartExec(ctx, "sb-1", &SandboxExecStartRequest{Argv: []string{"x"}, TimeoutSeconds: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if ev, err := stream.Next(); err != nil || string(ev.Stdout) != "hi" {
+		t.Fatalf("first event = %v, %v", ev, err)
+	}
+	var te *SandboxExecTimeoutError
+	if _, err := stream.Next(); !errors.As(err, &te) {
+		t.Fatalf("err = %v, want *SandboxExecTimeoutError", err)
+	}
+}
+
+func TestSandboxes_StartExec_noTimeoutNoDeadline(t *testing.T) {
+	setup()
+	defer teardown()
+	mux.HandleFunc("/v2/sandboxes/sb-1/exec", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"result":{"exit":{"exit_code":0}}}`+"\n")
+	})
+	stream, _, err := client.Sandboxes.StartExec(ctx, "sb-1", &SandboxExecStartRequest{Argv: []string{"x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if stream.wd != nil {
+		t.Error("an exec without a timeout must have no watchdog")
 	}
 }
