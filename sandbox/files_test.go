@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,68 +19,6 @@ const fileEntryJSON = `{"name":"hello.txt","type":"FILE_ENTRY_TYPE_FILE","path":
 func sha(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
-}
-
-func TestFilesWriteSendsTheContentAndItsChecksum(t *testing.T) {
-	a, sb := sandboxWithCommands(t)
-	data := []byte("hello world\n")
-	a.handlers["POST /v2/sandboxes/sb-1/files/upload"] = func(w http.ResponseWriter, r *http.Request) {
-		if q := r.URL.Query(); q.Get("path") != "/workspace/hello.txt" || q.Has("is_archive") {
-			t.Errorf("query = %v", q)
-		}
-		if got := r.Header.Get("X-Content-Sha256"); got != sha(data) {
-			t.Errorf("X-Content-Sha256 = %q", got)
-		}
-		fmt.Fprint(w, `{"path":"/workspace/hello.txt","bytes_written":"12"}`)
-	}
-
-	info, err := sb.Files.Write(context.Background(), "/workspace/hello.txt", data)
-	if err != nil || info.Path != "/workspace/hello.txt" || info.BytesWritten != 12 {
-		t.Fatalf("Write = %+v, %v", info, err)
-	}
-	if got := string(a.raw[len(a.raw)-1]); got != string(data) {
-		t.Errorf("body = %q", got)
-	}
-}
-
-func TestFilesWriteArchiveExtractsIntoADirectory(t *testing.T) {
-	a, sb := sandboxWithCommands(t)
-	a.handlers["POST /v2/sandboxes/sb-1/files/upload"] = func(w http.ResponseWriter, r *http.Request) {
-		if q := r.URL.Query(); q.Get("path") != "/workspace/out" || q.Get("is_archive") != "true" {
-			t.Errorf("query = %v", q)
-		}
-		fmt.Fprint(w, `{"path":"/workspace/out","bytes_written":"3"}`)
-	}
-	if info, err := sb.Files.WriteArchive(context.Background(), "/workspace/out", []byte("tar")); err != nil || info.BytesWritten != 3 {
-		t.Fatalf("WriteArchive = %+v, %v", info, err)
-	}
-}
-
-func TestFilesReadVerifiesAndStripsTheFooter(t *testing.T) {
-	a, sb := sandboxWithCommands(t)
-	ctx := context.Background()
-	payload := []byte("hello world\n")
-	a.handlers["GET /v2/sandboxes/sb-1/files/download"] = func(w http.ResponseWriter, r *http.Request) {
-		body := payload
-		if r.URL.Query().Get("as_archive") == "true" {
-			body = []byte("tarball")
-		}
-		if r.URL.Query().Get("path") == "/bad" {
-			fmt.Fprint(w, "tampered"+"DOWSSHA1"+sha(payload)+"\n")
-			return
-		}
-		fmt.Fprint(w, string(body)+"DOWSSHA1"+sha(body)+"\n")
-	}
-
-	if got, err := sb.Files.Read(ctx, "/workspace/hello.txt"); err != nil || string(got) != string(payload) {
-		t.Fatalf("Read = %q, %v", got, err)
-	}
-	if got, err := sb.Files.ReadArchive(ctx, "/workspace"); err != nil || string(got) != "tarball" {
-		t.Fatalf("ReadArchive = %q, %v", got, err)
-	}
-	if _, err := sb.Files.Read(ctx, "/bad"); err == nil {
-		t.Error("a checksum mismatch returned no error")
-	}
 }
 
 func TestFilesListAndGetInfoNormalizeEntries(t *testing.T) {
@@ -175,10 +115,8 @@ func TestFilesRejectEmptyPathsBeforeSending(t *testing.T) {
 	calls := len(a.calls)
 
 	checks := map[string]error{}
-	_, checks["Write"] = sb.Files.Write(ctx, "", []byte("x"))
-	_, checks["WriteArchive"] = sb.Files.WriteArchive(ctx, " ", nil)
-	_, checks["Read"] = sb.Files.Read(ctx, "")
-	_, checks["ReadArchive"] = sb.Files.ReadArchive(ctx, "")
+	_, checks["Upload"] = sb.Files.Upload(ctx, "", strings.NewReader("x"), nil)
+	_, checks["Download"] = sb.Files.Download(ctx, " ", io.Discard, nil)
 	_, checks["List"] = sb.Files.List(ctx, "", nil)
 	_, checks["List depth"] = sb.Files.List(ctx, "/workspace", &sandbox.ListFilesOptions{Depth: -1})
 	_, checks["GetInfo"] = sb.Files.GetInfo(ctx, "")
