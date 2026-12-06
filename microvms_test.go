@@ -611,6 +611,52 @@ func TestMicroVMs_Create_EntrypointCommand(t *testing.T) {
 	}
 }
 
+func TestMicroVMs_Create_RegistryCredential(t *testing.T) {
+	setup()
+	defer teardown()
+
+	createRequest := &MicroVMCreateRequest{
+		Name: "private-image",
+		Source: &MicroVMSource{
+			OCIRef:             "123456789012.dkr.ecr.us-east-1.amazonaws.com/app:v1",
+			RegistryCredential: &MicroVMRegistryCredential{Username: "AWS", Password: "registry-token"},
+		},
+	}
+
+	mux.HandleFunc("/v2/microvms", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPost)
+
+		expected := map[string]interface{}{
+			"name": "private-image",
+			"source": map[string]interface{}{
+				"oci_ref":             "123456789012.dkr.ecr.us-east-1.amazonaws.com/app:v1",
+				"registry_credential": map[string]interface{}{"username": "AWS", "password": "registry-token"},
+			},
+		}
+
+		var got map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		if !reflect.DeepEqual(got, expected) {
+			t.Errorf("Create body\n got=%#v\nwant=%#v", got, expected)
+		}
+
+		fmt.Fprint(w, `{"microvm": {"id": "eee-555", "source": {"oci_ref": "123456789012.dkr.ecr.us-east-1.amazonaws.com/app:v1"}}}`)
+	})
+
+	if _, _, err := client.MicroVMs.Create(ctx, createRequest); err != nil {
+		t.Fatalf("MicroVMs.Create returned error: %v", err)
+	}
+
+	if s := createRequest.String(); strings.Contains(s, "registry-token") || !strings.Contains(s, `Username:"AWS"`) {
+		t.Errorf("String() must show the user name and hide the password, got %s", s)
+	}
+	if createRequest.Source.RegistryCredential.Password != "registry-token" {
+		t.Error("String() must not change the request")
+	}
+}
+
 func TestMicroVMs_Create_FromCheckpoint(t *testing.T) {
 	setup()
 	defer teardown()
