@@ -644,6 +644,65 @@ func TestHostedAgents_UpdateSession_Validation(t *testing.T) {
 	}
 }
 
+func TestHostedAgents_UpdateSession_RenamesAndCoolsDown(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-patch", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPatch)
+		raw, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"name":"renamed","keep_warm":false}`, string(raw))
+
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{
+			"session": {
+				"session_id": "sess-patch",
+				"name": "renamed",
+				"status": "SESSION_STATUS_READY"
+			}
+		}`)
+	})
+
+	name := "renamed"
+	keepWarm := false
+	session, _, err := client.HostedAgents.UpdateSession(ctx, "sess-patch", &HostedAgentSessionUpdateRequest{
+		Name:     &name,
+		KeepWarm: &keepWarm,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "renamed", session.Name)
+	assert.False(t, session.KeepWarm)
+}
+
+func TestHostedAgents_UpdateSession_KeepsWarm(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-patch", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPatch)
+		raw, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"keep_warm":true}`, string(raw))
+
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{
+			"session": {
+				"session_id": "sess-patch",
+				"status": "SESSION_STATUS_READY",
+				"keep_warm": true
+			}
+		}`)
+	})
+
+	keepWarm := true
+	session, _, err := client.HostedAgents.UpdateSession(ctx, "sess-patch", &HostedAgentSessionUpdateRequest{
+		KeepWarm: &keepWarm,
+	})
+	require.NoError(t, err)
+	assert.True(t, session.KeepWarm)
+}
+
 func TestHostedAgentSessionUpdateRequest_JSONOmitsUnsetFields(t *testing.T) {
 	body, err := json.Marshal(&HostedAgentSessionUpdateRequest{})
 	require.NoError(t, err)
