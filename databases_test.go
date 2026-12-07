@@ -641,9 +641,10 @@ func TestDatabases_Create(t *testing.T) {
 						Value: "172.16.1.1",
 					},
 					{
-						UUID:  "17d460b2-5879-4466-ac09-6c90c9a6d7e0",
-						Type:  "tag",
-						Value: "production",
+						UUID:        "17d460b2-5879-4466-ac09-6c90c9a6d7e0",
+						Type:        "tag",
+						Value:       "production",
+						Description: "production",
 					},
 				},
 			},
@@ -2215,6 +2216,13 @@ func TestDatabases_GetFirewallRules(t *testing.T) {
 			UUID:        "deadbeef-dead-4aa5-beef-deadbeef347d",
 			ClusterUUID: "deadbeef-dead-4aa5-beef-deadbeef347d",
 		},
+		{
+			Type:        "ip_addr",
+			Value:       "192.168.1.2",
+			UUID:        "deadbeef-dead-4aa5-beef-deadbeef347b",
+			ClusterUUID: "deadbeef-dead-4aa5-beef-deadbeef347d",
+			Description: "deadbeef-dead-4aa5-beef-deadbeef347b",
+		},
 	}
 
 	body := ` {"rules": [{
@@ -2222,7 +2230,14 @@ func TestDatabases_GetFirewallRules(t *testing.T) {
 		"value": "192.168.1.1",
 		"uuid": "deadbeef-dead-4aa5-beef-deadbeef347d",
 		"cluster_uuid": "deadbeef-dead-4aa5-beef-deadbeef347d"
-	}]} `
+	},{
+		"type": "ip_addr",
+		"value": "192.168.1.2",
+		"uuid": "deadbeef-dead-4aa5-beef-deadbeef347b",
+		"cluster_uuid": "deadbeef-dead-4aa5-beef-deadbeef347d",
+		"description": "deadbeef-dead-4aa5-beef-deadbeef347b"
+	}
+	]} `
 
 	mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodGet)
