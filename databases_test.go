@@ -5199,3 +5199,87 @@ func TestDatabases_GetStorageAutoscale(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, want, got)
 }
+
+func TestDatabases_GetPopulatesStorageAutoscale(t *testing.T) {
+	setup()
+	defer teardown()
+
+	dbID := "deadbeef-dead-4aa5-beef-deadbeef347d"
+
+	path := fmt.Sprintf("/v2/databases/%s", dbID)
+
+	thresholdPercent := 70
+	incrementGib := uint64(20)
+
+	want := &DatabaseStorageAutoscale{
+		Enabled:          true,
+		ThresholdPercent: &thresholdPercent,
+		IncrementGib:     &incrementGib,
+	}
+
+	body := `{
+		"database": {
+			"id": "deadbeef-dead-4aa5-beef-deadbeef347d",
+			"engine": "pg",
+			"autoscale": {
+				"storage": {
+					"enabled": true,
+					"threshold_percent": 70,
+					"increment_gib": 20
+				}
+			}
+		}
+	}`
+
+	mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodGet)
+		fmt.Fprint(w, body)
+	})
+
+	got, _, err := client.Databases.Get(ctx, dbID)
+	require.NoError(t, err)
+	require.NotNil(t, got.Autoscale)
+	assert.Equal(t, want, got.Autoscale.Storage)
+	assert.Equal(t, want, got.StorageAutoscale)
+}
+
+func TestDatabases_ListPopulatesStorageAutoscale(t *testing.T) {
+	setup()
+	defer teardown()
+
+	body := `{
+		"databases": [
+			{
+				"id": "deadbeef-dead-4aa5-beef-deadbeef347d",
+				"engine": "pg",
+				"autoscale": {
+					"storage": {
+						"enabled": false,
+						"threshold_percent": 0,
+						"increment_gib": 0
+					}
+				}
+			},
+			{
+				"id": "deadbeef-dead-4aa5-beef-deadbeef347e",
+				"engine": "redis"
+			}
+		]
+	}`
+
+	mux.HandleFunc("/v2/databases", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodGet)
+		fmt.Fprint(w, body)
+	})
+
+	got, _, err := client.Databases.List(ctx, nil)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+
+	require.NotNil(t, got[0].StorageAutoscale)
+	assert.False(t, got[0].StorageAutoscale.Enabled)
+	assert.Same(t, got[0].Autoscale.Storage, got[0].StorageAutoscale)
+
+	assert.Nil(t, got[1].Autoscale)
+	assert.Nil(t, got[1].StorageAutoscale)
+}
