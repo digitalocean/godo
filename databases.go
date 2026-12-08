@@ -248,8 +248,23 @@ type Database struct {
 	ProjectID                string                     `json:"project_id,omitempty"`
 	StorageSizeMib           uint64                     `json:"storage_size_mib,omitempty"`
 	StorageAutoscale         *DatabaseStorageAutoscale  `json:"storage_autoscale,omitempty"`
+	Autoscale                *DatabaseAutoscale         `json:"autoscale,omitempty"`
 	MetricsEndpoints         []*ServiceAddress          `json:"metrics_endpoints,omitempty"`
 	DOSettings               *DOSettings                `json:"do_settings,omitempty"`
+}
+
+// UnmarshalJSON decodes a Database and populates StorageAutoscale from
+// Autoscale.Storage when the response doesn't include storage_autoscale.
+func (d *Database) UnmarshalJSON(data []byte) error {
+	type Alias Database
+	aux := (*Alias)(d)
+	if err := json.Unmarshal(data, aux); err != nil {
+		return err
+	}
+	if d.StorageAutoscale == nil && d.Autoscale != nil {
+		d.StorageAutoscale = d.Autoscale.Storage
+	}
+	return nil
 }
 
 // DatabaseCA represents a database ca.
@@ -353,6 +368,11 @@ type DatabaseStorageAutoscale struct {
 	Enabled          bool    `json:"enabled"`
 	ThresholdPercent *int    `json:"threshold_percent,omitempty"`
 	IncrementGib     *uint64 `json:"increment_gib,omitempty"`
+}
+
+// DatabaseAutoscale represents the autoscaling configuration returned on a database cluster
+type DatabaseAutoscale struct {
+	Storage *DatabaseStorageAutoscale `json:"storage,omitempty"`
 }
 
 // DatabaseBackupRestore contains information needed to restore a backup.
