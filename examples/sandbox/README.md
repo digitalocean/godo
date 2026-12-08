@@ -49,6 +49,7 @@ Run each from the repository root, for example `go run ./examples/sandbox/01-hel
 | [`22-mounts`](22-mounts/main.go) | `Mounts`: a Spaces or S3 bucket mounted with FUSE (needs a bucket and keys) |
 | [`23-workspace`](23-workspace/main.go) | `WorkspaceID`: a persistent workspace that keeps files across sandboxes |
 | [`24-large-files`](24-large-files/main.go) | `Upload` and `Download` of a large file with progress, checked by SHA-256 |
+| [`25-preview-url`](25-preview-url/main.go) | `IngressPorts` + `GetPreviewURL`: an HTTPS URL for a guest port (needs a team token) |
 
 Every program that creates something deletes it at the end with `defer`. Each program is one `main` function with no helpers. A failed call is a plain `panic(err)`: panic runs the deferred cleanups, so sandboxes and snapshots are still deleted, and the error text of an API error already includes the request id. `09-errors` shows how to unwrap `*godo.ErrorResponse` to read the status and `RequestID` yourself.
 
@@ -313,6 +314,17 @@ res, err = sb.Files.Download(ctx, "/workspace/large.bin", dst, &sandbox.Download
 ```
 
 `Upload` takes an `*os.File` (or anything with `ReadAt` and `Seek`), `Download` writes into any `io.Writer`. Both move a file of up to 50 GiB through DigitalOcean Spaces and check its SHA-256. The program takes a size in MiB (64 by default), uploads that many random bytes, downloads them again and prints the two SHA-256 values, which match. The result carries the `TransferID`: quote it when you ask support about a transfer.
+
+## 25. Preview URL
+
+```go
+sb, _ := c.Create(ctx, &sandbox.CreateParams{IngressPorts: []int64{8080}})
+preview, _ := sb.GetPreviewURL(ctx, 8080)
+_ = preview.WaitUntilReady(ctx, nil)
+fmt.Println(preview.URL(), preview.State())
+```
+
+`IngressPorts` names the guest ports the sandbox may publish (omit it for the defaults 8642, 8080, 9090, 8000, 9000). `GetPreviewURL` publishes on the first call and returns the same hostname afterwards. Call `WaitUntilReady` before relying on it. Bind your app to `0.0.0.0` on that port. Requests to the URL need a DigitalOcean token with access to the sandbox as a Bearer header; it is not an anonymous link. The example starts a tiny HTTP server, waits for the URL, checks the second call matches, and fetches with the team token.
 
 ## Known limits
 
