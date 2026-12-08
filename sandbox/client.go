@@ -93,6 +93,12 @@ type CreateParams struct {
 	// is available: its files appear under /workspace and outlive the sandbox.
 	// It cannot be combined with RestoreFromSnapshotID or Mounts.
 	WorkspaceID string
+	// IngressPorts are guest ports the sandbox may publish as preview URLs
+	// (see GetPreviewURL). Empty or omitted takes DefaultPreviewPorts; a
+	// non-empty list replaces them. At most 5, each 1024–65535, no
+	// duplicates. Platform ports are refused. Fixed for the life of the
+	// sandbox.
+	IngressPorts []int64
 }
 
 // Create creates a sandbox. It returns once the sandbox is running. A nil
@@ -140,6 +146,11 @@ func (c *Client) Create(ctx context.Context, params *CreateParams) (*Sandbox, er
 			return nil, errors.New("sandbox: AllowInternetAccess false cannot be combined with Network")
 		}
 	}
+	if len(params.IngressPorts) > 0 {
+		if err := checkIngressPorts(params.IngressPorts); err != nil {
+			return nil, err
+		}
+	}
 	info, _, err := c.API.Sandboxes.Create(ctx, &godo.SandboxCreateRequest{
 		Template:              template,
 		SizeSlug:              size,
@@ -149,6 +160,7 @@ func (c *Client) Create(ctx context.Context, params *CreateParams) (*Sandbox, er
 		Mounts:                params.Mounts,
 		Network:               params.Network,
 		WorkspaceID:           params.WorkspaceID,
+		IngressPorts:          params.IngressPorts,
 	})
 	if err != nil {
 		return nil, err
