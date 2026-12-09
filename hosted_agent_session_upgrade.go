@@ -41,7 +41,8 @@ type HostedAgentSessionUpgradeRequest struct {
 	Force      bool                          `json:"force,omitempty"`
 }
 
-// HostedAgentSessionUpgrade describes one session upgrade (nest swap).
+// HostedAgentSessionUpgrade describes one session upgrade (nest swap). On
+// SUCCEEDED the session's config moves to ToConfigID.
 type HostedAgentSessionUpgrade struct {
 	UpgradeID    string                         `json:"upgrade_id"`
 	SessionID    string                         `json:"session_id"`
