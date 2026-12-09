@@ -6,13 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"time"
 )
-
-// WIP: scaffolding for session nest-swap upgrades. The harness-api routes are
-// not live yet, so the methods below are intentionally not part of the
-// HostedAgentsService interface. Add them there, plus tests, once the API
-// ships.
 
 const (
 	hostedAgentSessionUpgradePath     = hostedAgentSessionByIDPath + "/upgrade"
@@ -59,12 +53,18 @@ type HostedAgentSessionUpgrade struct {
 	When         HostedAgentSessionUpgradeWhen  `json:"when,omitempty"`
 	State        HostedAgentSessionUpgradeState `json:"state"`
 	ErrorMessage string                         `json:"error_message,omitempty"`
-	CreatedAt    time.Time                      `json:"created_at,omitempty"`
-	UpdatedAt    time.Time                      `json:"updated_at,omitempty"`
-	CompletedAt  *time.Time                     `json:"completed_at,omitempty"`
+	CreatedAt    Timestamp                      `json:"created_at"`
+	UpdatedAt    Timestamp                      `json:"updated_at"`
+	CompletedAt  *Timestamp                     `json:"completed_at,omitempty"`
 }
 
-// UpgradeSession starts an upgrade of the session to another config's template.
+type hostedAgentSessionUpgradeRoot struct {
+	Upgrade *HostedAgentSessionUpgrade `json:"upgrade"`
+}
+
+// UpgradeSession starts an upgrade of the session's workload to the template of
+// another config (a nest swap). When is empty the server applies its default
+// (immediate). The returned upgrade can be polled with GetSessionUpgrade.
 func (s *HostedAgentsServiceOp) UpgradeSession(ctx context.Context, sessionID string, upgrade *HostedAgentSessionUpgradeRequest) (*HostedAgentSessionUpgrade, *Response, error) {
 	if sessionID == "" {
 		return nil, nil, errors.New("hosted agents: session id is required")
@@ -77,12 +77,15 @@ func (s *HostedAgentsServiceOp) UpgradeSession(ctx context.Context, sessionID st
 	if err != nil {
 		return nil, nil, err
 	}
-	root := new(HostedAgentSessionUpgrade)
+	root := new(hostedAgentSessionUpgradeRoot)
 	resp, err := s.client.Do(ctx, req, root)
 	if err != nil {
 		return nil, resp, err
 	}
-	return root, resp, nil
+	if root.Upgrade == nil {
+		return nil, resp, errors.New("hosted agents: upgrade session returned no upgrade")
+	}
+	return root.Upgrade, resp, nil
 }
 
 // GetSessionUpgrade returns the status of a session upgrade.
@@ -98,10 +101,13 @@ func (s *HostedAgentsServiceOp) GetSessionUpgrade(ctx context.Context, sessionID
 	if err != nil {
 		return nil, nil, err
 	}
-	root := new(HostedAgentSessionUpgrade)
+	root := new(hostedAgentSessionUpgradeRoot)
 	resp, err := s.client.Do(ctx, req, root)
 	if err != nil {
 		return nil, resp, err
 	}
-	return root, resp, nil
+	if root.Upgrade == nil {
+		return nil, resp, errors.New("hosted agents: get session upgrade returned no upgrade")
+	}
+	return root.Upgrade, resp, nil
 }
