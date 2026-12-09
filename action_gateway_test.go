@@ -64,9 +64,9 @@ func TestActionGatewayPublicOperations(t *testing.T) {
 		{"Sessions", "List", "GET", "/sessions", "end_user_id=alice&page=2", "", []interface{}{&ActionGatewaySessionListOptions{EndUserID: "alice", Page: 2}}},
 		{"Sessions", "Search", "GET", "/sessions/search", "page_token=cursor&query=alice", "", []interface{}{&ActionGatewaySessionSearchOptions{Query: "alice", PageToken: "cursor"}}},
 		{"Sessions", "Delete", "DELETE", "/sessions/do:managed_agent_session:abc", "", "", []interface{}{"do:managed_agent_session:abc"}},
-		{"Endpoints", "Create", "POST", "/endpoints", "", `{"name":"support-agent","version":{"actor_id":"alice","policy":{"defaultAction":"ask"}}}`, []interface{}{&ActionGatewayEndpointCreateRequest{Name: "support-agent", Version: &ActionGatewayEndpointVersionSpec{ActorID: "alice", Policy: &ActionGatewaySessionPolicy{DefaultAction: "ask"}}}}},
-		{"Endpoints", "List", "GET", "/endpoints", "actor_id=alice&name=support-agent&page_size=20", "", []interface{}{&ActionGatewayEndpointListOptions{Name: "support-agent", ActorID: "alice", PageSize: 20}}},
-		{"Endpoints", "Search", "GET", "/endpoints/search", "page_token=cursor&query=support", "", []interface{}{&ActionGatewayEndpointSearchOptions{Query: "support", PageToken: "cursor"}}},
+		{"Endpoints", "Create", "POST", "/endpoints", "", `{"name":"support-agent","version":{"actor_id":"alice","policy":{"defaultAction":"ask"}},"owning_user_id":"owner-uuid","is_default":true}`, []interface{}{&ActionGatewayEndpointCreateRequest{Name: "support-agent", Version: &ActionGatewayEndpointVersionSpec{ActorID: "alice", Policy: &ActionGatewaySessionPolicy{DefaultAction: "ask"}}, OwningUserID: "owner-uuid", IsDefault: true}}},
+		{"Endpoints", "List", "GET", "/endpoints", "actor_id=alice&name=support-agent&owning_user_id=owner-uuid&page_size=20", "", []interface{}{&ActionGatewayEndpointListOptions{Name: "support-agent", ActorID: "alice", OwningUserID: "owner-uuid", PageSize: 20}}},
+		{"Endpoints", "Search", "GET", "/endpoints/search", "owning_user_id=owner-uuid&page_token=cursor&query=support", "", []interface{}{&ActionGatewayEndpointSearchOptions{Query: "support", OwningUserID: "owner-uuid", PageToken: "cursor"}}},
 		{"Endpoints", "Get", "GET", "/endpoints/1b4d4e0f-9a7c-4d5b-8f3c-2a6e6e8f0a13", "", "", []interface{}{"1b4d4e0f-9a7c-4d5b-8f3c-2a6e6e8f0a13"}},
 		{"Endpoints", "Update", "PATCH", "/endpoints/endpoint-id", "", `{"name":"renamed"}`, []interface{}{"endpoint-id", &ActionGatewayEndpointUpdateRequest{Name: "renamed"}}},
 		{"Endpoints", "Delete", "DELETE", "/endpoints/endpoint-id", "", "", []interface{}{"endpoint-id"}},
@@ -197,11 +197,27 @@ func TestActionGatewayWireShapes(t *testing.T) {
 			t.Fatalf("version tools selection not preserved: %s", body)
 		}
 	}
-	var endpoint ActionGatewayEndpoint
-	if err := json.Unmarshal([]byte(`{"id":"1b4d4e0f-9a7c-4d5b-8f3c-2a6e6e8f0a13","name":"support-agent","actor_id":"","is_default":false,"head_version":null,"insights":{"logs":true},"mcp_url":"https://actions.do-ai.run/mcp/endpoint/1b4d4e0f-9a7c-4d5b-8f3c-2a6e6e8f0a13","created_at":"2026-10-15T14:00:00Z","updated_at":"2026-10-15T14:00:00Z"}`), &endpoint); err != nil {
+	body, err := json.Marshal(ActionGatewayEndpointCreateRequest{Name: "support-agent"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if endpoint.Name != "support-agent" || endpoint.HeadVersion != nil || endpoint.Insights == nil || endpoint.Insights.Logs == nil || *endpoint.Insights.Logs != true || endpoint.CreatedAt == nil {
+	if strings.Contains(string(body), `"owning_user_id"`) || strings.Contains(string(body), `"is_default"`) {
+		t.Fatalf("optional create owner fields not omitted: %s", body)
+	}
+	for _, options := range []interface{}{&ActionGatewayEndpointListOptions{}, &ActionGatewayEndpointSearchOptions{}} {
+		path, err := addOptions(actionGatewayPath+"/endpoints", options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(path, "owning_user_id") {
+			t.Fatalf("optional owner filter not omitted: %s", path)
+		}
+	}
+	var endpoint ActionGatewayEndpoint
+	if err := json.Unmarshal([]byte(`{"id":"1b4d4e0f-9a7c-4d5b-8f3c-2a6e6e8f0a13","name":"support-agent","actor_id":"","owning_user_id":"owner-uuid","is_default":false,"is_user_default":true,"head_version":null,"insights":{"logs":true},"mcp_url":"https://actions.do-ai.run/mcp/endpoint/1b4d4e0f-9a7c-4d5b-8f3c-2a6e6e8f0a13","created_at":"2026-10-15T14:00:00Z","updated_at":"2026-10-15T14:00:00Z"}`), &endpoint); err != nil {
+		t.Fatal(err)
+	}
+	if endpoint.Name != "support-agent" || endpoint.OwningUserID != "owner-uuid" || endpoint.IsDefault || !endpoint.IsUserDefault || endpoint.HeadVersion != nil || endpoint.Insights == nil || endpoint.Insights.Logs == nil || *endpoint.Insights.Logs != true || endpoint.CreatedAt == nil {
 		t.Fatalf("unexpected endpoint: %+v", endpoint)
 	}
 	var version ActionGatewayEndpointVersion
