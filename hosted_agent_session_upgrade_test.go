@@ -15,6 +15,7 @@ var hostedAgentSessionUpgradeJSON = `
 {
 	"upgrade_id": "upg_01",
 	"session_id": "sess-abc123",
+	"team_id": 42,
 	"from_config_id": "cfg_old",
 	"to_config_id": "cfg_new",
 	"from_template": "claude-code",
@@ -22,17 +23,20 @@ var hostedAgentSessionUpgradeJSON = `
 	"swap_id": "swap_01",
 	"when": "immediate",
 	"state": "SUCCEEDED",
+	"force": true,
 	"created_at": "2026-08-12T21:04:05.123Z",
-	"updated_at": "2026-08-12T21:05:05.123Z",
-	"completed_at": "2026-08-12T21:05:05.123Z"
+	"started_at": "2026-08-12T21:04:06.123Z",
+	"finished_at": "2026-08-12T21:05:05.123Z"
 }
 `
 
 func hostedAgentSessionUpgradeWant() HostedAgentSessionUpgrade {
-	completed := Timestamp{Time: time.Date(2026, 8, 12, 21, 5, 5, 123000000, time.UTC)}
+	started := Timestamp{Time: time.Date(2026, 8, 12, 21, 4, 6, 123000000, time.UTC)}
+	finished := Timestamp{Time: time.Date(2026, 8, 12, 21, 5, 5, 123000000, time.UTC)}
 	return HostedAgentSessionUpgrade{
 		UpgradeID:    "upg_01",
 		SessionID:    "sess-abc123",
+		TeamID:       42,
 		FromConfigID: "cfg_old",
 		ToConfigID:   "cfg_new",
 		FromTemplate: "claude-code",
@@ -41,8 +45,9 @@ func hostedAgentSessionUpgradeWant() HostedAgentSessionUpgrade {
 		When:         HostedAgentSessionUpgradeWhenImmediate,
 		State:        HostedAgentSessionUpgradeStateSucceeded,
 		CreatedAt:    Timestamp{Time: time.Date(2026, 8, 12, 21, 4, 5, 123000000, time.UTC)},
-		UpdatedAt:    completed,
-		CompletedAt:  &completed,
+		Force:        true,
+		StartedAt:    &started,
+		FinishedAt:   &finished,
 	}
 }
 
@@ -59,6 +64,7 @@ func TestHostedAgents_UpgradeSession(t *testing.T) {
 			"when":         "next_resume",
 			"force":        true,
 		}, body)
+		w.WriteHeader(http.StatusAccepted)
 		fmt.Fprintf(w, `{"upgrade":%s}`, hostedAgentSessionUpgradeJSON)
 	})
 
@@ -68,7 +74,7 @@ func TestHostedAgents_UpgradeSession(t *testing.T) {
 		Force:      true,
 	})
 	require.NoError(t, err)
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, http.StatusAccepted, resp.StatusCode)
 	assert.Equal(t, hostedAgentSessionUpgradeWant(), *got)
 }
 
