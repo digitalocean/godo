@@ -21,9 +21,7 @@ var hostedAgentSessionUpgradeJSON = `
 	"from_template": "claude-code",
 	"to_template": "claude-code-v2",
 	"swap_id": "swap_01",
-	"when": "immediate",
 	"state": "SUCCEEDED",
-	"force": true,
 	"created_at": "2026-08-12T21:04:05.123Z",
 	"started_at": "2026-08-12T21:04:06.123Z",
 	"finished_at": "2026-08-12T21:05:05.123Z"
@@ -42,10 +40,8 @@ func hostedAgentSessionUpgradeWant() HostedAgentSessionUpgrade {
 		FromTemplate: "claude-code",
 		ToTemplate:   "claude-code-v2",
 		SwapID:       "swap_01",
-		When:         HostedAgentSessionUpgradeWhenImmediate,
 		State:        HostedAgentSessionUpgradeStateSucceeded,
 		CreatedAt:    Timestamp{Time: time.Date(2026, 8, 12, 21, 4, 5, 123000000, time.UTC)},
-		Force:        true,
 		StartedAt:    &started,
 		FinishedAt:   &finished,
 	}
@@ -59,39 +55,17 @@ func TestHostedAgents_UpgradeSession(t *testing.T) {
 		testMethod(t, r, http.MethodPost)
 		var body map[string]any
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-		assert.Equal(t, map[string]any{
-			"to_config_id": "cfg_new",
-			"when":         "next_resume",
-			"force":        true,
-		}, body)
+		assert.Equal(t, map[string]any{"to_config_id": "cfg_new"}, body)
 		w.WriteHeader(http.StatusAccepted)
 		fmt.Fprintf(w, `{"upgrade":%s}`, hostedAgentSessionUpgradeJSON)
 	})
 
 	got, resp, err := client.HostedAgents.UpgradeSession(ctx, "sess-abc123", &HostedAgentSessionUpgradeRequest{
 		ToConfigID: "cfg_new",
-		When:       HostedAgentSessionUpgradeWhenNextResume,
-		Force:      true,
 	})
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusAccepted, resp.StatusCode)
 	assert.Equal(t, hostedAgentSessionUpgradeWant(), *got)
-}
-
-func TestHostedAgents_UpgradeSession_OmitsOptionalFields(t *testing.T) {
-	setup()
-	defer teardown()
-
-	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/upgrade", func(w http.ResponseWriter, r *http.Request) {
-		testMethod(t, r, http.MethodPost)
-		var body map[string]any
-		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-		assert.Equal(t, map[string]any{"to_config_id": "cfg_new"}, body)
-		fmt.Fprintf(w, `{"upgrade":%s}`, hostedAgentSessionUpgradeJSON)
-	})
-
-	_, _, err := client.HostedAgents.UpgradeSession(ctx, "sess-abc123", &HostedAgentSessionUpgradeRequest{ToConfigID: "cfg_new"})
-	require.NoError(t, err)
 }
 
 func TestHostedAgents_UpgradeSession_Errors(t *testing.T) {
