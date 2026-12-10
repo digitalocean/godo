@@ -358,20 +358,30 @@ On an `AgentSandbox`, `box.Exec.Run` and `box.Exec.RunShell` run through the har
 
 A bare sandbox has a `sb.Agent` stand-in: every call on it returns an `*UnsupportedError` and sends no request.
 
-Triggers run an agent on a schedule or from a webhook:
+Triggers run an agent on a schedule or from a webhook. Each create call returns a `*sandbox.Trigger` handle:
 
 ```go
 // A fresh session per run. The agent brings its own model key: trigger sessions get no managed key.
-out, err := c.Trigger(ctx, &sandbox.TriggerParams{
+t, err := c.Trigger(ctx, &sandbox.TriggerParams{
     Name: "standup", Prompt: "Write a status note", Cron: "0 9 * * 1-5", Timezone: "Asia/Kolkata",
     Agent:  &sandbox.Agent{Harness: "opencode", Secrets: map[string]string{"OPENAI_API_KEY": key}},
     Output: sandbox.Slack(webhookURL), // or sandbox.Email(addr)
 })
 // Bound to this session: each run resumes it. Pause: true pauses the session first.
-out, err = box.Trigger(ctx, &sandbox.TriggerParams{Name: "docs-sync", Prompt: "Sync the docs", Cron: "0 * * * *", Pause: true})
+t, err = box.Trigger(ctx, &sandbox.TriggerParams{Name: "docs-sync", Prompt: "Sync the docs", Cron: "0 * * * *", Pause: true})
+
+t.Pause(ctx); t.Resume(ctx)                    // status paused / active
+t.Update(ctx, &sandbox.TriggerUpdate{Prompt: "new prompt"})
+for e, err := range t.Executions(nil).All(ctx) { /* one per firing */ }
+e, err := t.Execution(ctx, "exec_9")           // status, failure reason, payload, output, session id
+t.CancelExecution(ctx, "exec_9")
+t.Delete(ctx)
+
+t, err = box.BoundTrigger(ctx)                 // the trigger bound to a session: c.TriggerForSandbox(ctx, sessionID)
+t, err = c.GetTrigger(ctx, id)                 // by id: no secret
 ```
 
-`Webhook: godo.HostedAgentWebhookProviderGitHub` (or GitLab, Custom) makes a webhook trigger; `out.WebhookSecret` is shown only once. `c.CronTrigger(ctx, expr, params)` generates a name when none is given.
+`Webhook: godo.HostedAgentWebhookProviderGitHub` (or GitLab, Custom) makes a webhook trigger. Its `t.URL` is the payload URL, and `t.Secret` is shown only once (`t.Setup()` prints both). `t.RotateSecret(ctx, nil)` issues a new secret and stores it in `t.Secret`; pass `&sandbox.RotateOptions{GracePeriodSeconds: &zero}` to retire the old one now. A trigger you look up has no secret. `c.CronTrigger(ctx, expr, params)` generates a name when none is given. A runnable program is in [`examples/agent-sandbox-triggers/`](examples/agent-sandbox-triggers/).
 
 #### Agent Sandbox spec: what is built
 
@@ -382,7 +392,7 @@ Anything the spec names that no API can honor yet returns an `*UnsupportedError`
 | `CreateAgent`, `box.Agent.Run/Send/Events/History/Approve/Reject/Defer`, `OnApproval` | Built |
 | `Permissions`, `Bash`, `Tool`, egress (`EgressNone`, `EgressUnrestricted`, `EgressHosts`, `EgressAllow`), plain `Secrets`, `Image` (`Coding`, `Named`) | Built on an agent. A bare sandbox takes egress as none, unrestricted or no hosts only |
 | `ExecStream` (`sb.Exec.Stream`, then `Chunks()` and `Wait()`), `Delete` | Built on both kinds. `PurgeHistory` is refused on both |
-| `Trigger`, `CronTrigger`, `Email`, `Slack` | Built |
+| `Trigger`, `CronTrigger`, `Email`, `Slack`, the `*Trigger` handle (`Pause`, `Resume`, `Update`, `RotateSecret`, `Delete`, `Executions`, `Execution`, `CancelExecution`), `GetTrigger`, `TriggerForSandbox` | Built |
 | `FromRegistry(ref).Build(ctx, c, name, nil)`, `ListImages`, `BuildError` | Built |
 | `Ubuntu`, `FromDockerfile`, `AptInstall`, `PipInstall`, `Run`, `WithHarness`, the other environments | Not built: using one returns an `*UnsupportedError` |
 | A `Secret` bound to `Hosts` or a `URL` | Not built: refused |
