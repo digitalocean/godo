@@ -198,6 +198,63 @@ func TestExecStartReadsStartedAndTracksTheStdinOffset(t *testing.T) {
 	}
 }
 
+func TestExecStartKeepAlive(t *testing.T) {
+	a, sb := sandboxWithCommands(t)
+	a.handlers[execPath] = reply(200, ev(`{"started":{"exec_id":"ex-1"}}`)+execExit(0, "1"))
+	ctx := context.Background()
+
+	s, err := sb.Exec.Start(ctx, nil, &sandbox.ExecStartOptions{
+		PTY: &sandbox.PTYOptions{}, KeepAlive: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	body := a.bodies[len(a.bodies)-1]
+	if body["keep_alive"] != true || body["pty"] == nil {
+		t.Errorf("start body = %+v", body)
+	}
+}
+
+func TestExecListAttachKill(t *testing.T) {
+	a, sb := sandboxWithCommands(t)
+	ctx := context.Background()
+	started := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+
+	a.handlers["GET /v2/sandboxes/sb-1/exec"] = reply(200,
+		fmt.Sprintf(`{"execs":[{"exec_id":"ex-1","started_at":%q,"argv":["bash"],"workdir":"/w"}]}`, started.Format(time.RFC3339Nano)))
+	list, err := sb.Exec.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].ExecID != "ex-1" || list[0].Workdir != "/w" || !list[0].StartedAt.Equal(started) {
+		t.Errorf("List = %+v", list)
+	}
+
+	a.handlers["GET /v2/sandboxes/sb-1/exec/ex-1/stream"] = reply(200,
+		ev(`{"started":{"exec_id":"ex-1"}}`)+stdout([]byte("reattach\n"))+execExit(0, "2"))
+	s, err := sb.Exec.Attach(ctx, "ex-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if s.ExecID != "ex-1" {
+		t.Fatalf("ExecID = %q", s.ExecID)
+	}
+	res, err := s.Wait(ctx, nil)
+	if err != nil || res.Stdout != "reattach\n" || res.ExitCode != 0 {
+		t.Errorf("Wait = %+v, %v", res, err)
+	}
+
+	a.handlers["POST /v2/sandboxes/sb-1/exec/ex-1/kill"] = reply(200, `{}`)
+	if err := sb.Exec.Kill(ctx, "ex-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sb.Exec.Kill(ctx, ""); err == nil {
+		t.Error("an empty exec id returned no error")
+	}
+}
+
 func TestExecStartWithPTYAndResize(t *testing.T) {
 	a, sb := sandboxWithCommands(t)
 	a.handlers[execPath] = reply(200, ev(`{"started":{"exec_id":"ex-1"}}`)+execExit(0, "1"))
