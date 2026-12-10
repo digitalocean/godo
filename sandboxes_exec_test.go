@@ -80,6 +80,124 @@ func TestSandboxes_StartExec(t *testing.T) {
 	}
 }
 
+func TestSandboxes_StartExec_keepAlive(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/sandboxes/sb-1/exec", func(w http.ResponseWriter, r *http.Request) {
+		var got map[string]interface{}
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		want := map[string]interface{}{
+			"pty":         map[string]interface{}{},
+			"keep_alive":  true,
+		}
+		if got["pty"] == nil || got["keep_alive"] != true {
+			t.Errorf("request body = %+v, expected pty and keep_alive", got)
+		}
+		if !reflect.DeepEqual(map[string]interface{}{"pty": got["pty"], "keep_alive": got["keep_alive"]}, want) {
+			t.Errorf("request body = %+v", got)
+		}
+		fmt.Fprint(w, `{"result":{"started":{"exec_id":"ex-1"}}}`+"\n")
+	})
+	stream, _, err := client.Sandboxes.StartExec(ctx, "sb-1", &SandboxExecStartRequest{
+		PTY: &SandboxExecPTY{}, KeepAlive: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream.Close()
+}
+
+func TestSandboxes_ListExecs(t *testing.T) {
+	setup()
+	defer teardown()
+
+	started := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	mux.HandleFunc("/v2/sandboxes/sb-1/exec", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodGet)
+		fmt.Fprintf(w, `{"execs":[{"exec_id":"ex-1","started_at":%q,"argv":["bash"],"workdir":"/w"}]}`, started.Format(time.RFC3339Nano))
+	})
+	got, _, err := client.Sandboxes.ListExecs(ctx, "sb-1")
+	want := []SandboxExecSession{{ExecID: "ex-1", StartedAt: started, Argv: []string{"bash"}, Workdir: "/w"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("ListExecs returned %+v, %v; expected %+v", got, err, want)
+	}
+	if _, _, err := client.Sandboxes.ListExecs(ctx, ""); err == nil {
+		t.Error("an empty sandbox id returned no error")
+	}
+}
+
+func TestSandboxes_AttachExec(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/sandboxes/sb-1/exec/ex-1/stream", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodGet)
+		if got := r.Header.Get("Accept"); got != "application/json" {
+			t.Errorf("Accept = %q", got)
+		}
+		fmt.Fprint(w, `{"result":{"started":{"exec_id":"ex-1"}}}`+"\n"+
+			fmt.Sprintf(`{"result":{"stdout":%q}}`, b64("hi\n"))+"\n"+
+			`{"result":{"exit":{"exit_code":0,"duration_ms":"1"}}}`+"\n")
+	})
+	stream, _, err := client.Sandboxes.AttachExec(ctx, "sb-1", "ex-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if stream.wd != nil {
+		t.Error("AttachExec must not use a watchdog")
+	}
+	var kinds []string
+	for {
+		ev, err := stream.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case ev.Started != nil:
+			kinds = append(kinds, "started:"+ev.Started.ExecID)
+		case ev.Stdout != nil:
+			kinds = append(kinds, "stdout:"+string(ev.Stdout))
+		case ev.Exit != nil:
+			kinds = append(kinds, fmt.Sprintf("exit:%d", ev.Exit.ExitCode))
+		}
+	}
+	want := []string{"started:ex-1", "stdout:hi\n", "exit:0"}
+	if !reflect.DeepEqual(kinds, want) {
+		t.Errorf("events = %v, expected %v", kinds, want)
+	}
+	if _, _, err := client.Sandboxes.AttachExec(ctx, "sb-1", ""); err == nil {
+		t.Error("an empty exec id returned no error")
+	}
+}
+
+func TestSandboxes_KillExec(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/sandboxes/sb-1/exec/ex-1/kill", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPost)
+		if r.Body != nil {
+			var v interface{}
+			_ = json.NewDecoder(r.Body).Decode(&v)
+			if v != nil {
+				t.Errorf("body = %v, want empty", v)
+			}
+		}
+		fmt.Fprint(w, `{}`)
+	})
+	if _, err := client.Sandboxes.KillExec(ctx, "sb-1", "ex-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Sandboxes.KillExec(ctx, "sb-1", ""); err == nil {
+		t.Error("an empty exec id returned no error")
+	}
+}
+
 func TestSandboxes_StartExec_ptyAndValidation(t *testing.T) {
 	setup()
 	defer teardown()
