@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-
-	"github.com/digitalocean/godo"
 )
 
 // modelEnvVar is the agent environment variable that holds the model.
@@ -117,44 +115,6 @@ func (c *Client) GetSession(ctx context.Context, sessionID string) (*AgentSandbo
 		return nil, err
 	}
 	return newAgentSandbox(c, *info), nil
-}
-
-// ListSessionsParams are the options for ListSessions. Every field is optional.
-type ListSessionsParams struct {
-	// Status returns only sessions in this status.
-	Status godo.HostedAgentSessionStatus
-	// Name returns only sessions whose name matches.
-	Name string
-	// Limit is the page size.
-	Limit int
-	// NextToken resumes after the NextToken of an earlier Pages.
-	NextToken string
-}
-
-// ListSessions lists the team's agent sessions through the harness API: it is
-// the only way to list only the sandboxes that have an agent. Nothing is
-// fetched until you read a page.
-func (c *Client) ListSessions(params *ListSessionsParams) *Pages[*AgentSandbox] {
-	if params == nil {
-		params = &ListSessionsParams{}
-	}
-	p := *params
-	return &Pages[*AgentSandbox]{
-		token: p.NextToken,
-		fetch: func(ctx context.Context, token string) ([]*AgentSandbox, string, error) {
-			list, _, err := c.API.HostedAgents.ListSessions(ctx, &godo.HostedAgentSessionListOptions{
-				Status: p.Status, Name: p.Name, PageSize: p.Limit, PageToken: token,
-			})
-			if err != nil {
-				return nil, "", err
-			}
-			out := make([]*AgentSandbox, len(list.Sessions))
-			for i := range list.Sessions {
-				out[i] = newAgentSandbox(c, sessionSandbox(list.Sessions[i]))
-			}
-			return out, list.NextPageToken, nil
-		},
-	}
 }
 
 // manifest builds the YAML (JSON is YAML) the session is created from. It

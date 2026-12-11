@@ -7,7 +7,7 @@ import (
 )
 
 // AgentSandbox is a sandbox with a managed agent in it. Get one from
-// Client.CreateAgent, GetSession or ListSessions.
+// Client.CreateAgent or GetSession.
 //
 // It is a bare Sandbox, so every sandbox call works on it: Commands, Files,
 // Exec, Pause, Resume, CreateSnapshot, Fork, Rollback, GetPreviewURL, Refresh,
@@ -15,8 +15,8 @@ import (
 // sandbox ID. The sandbox ID is also the agent's session ID.
 //
 // Agent adds the agent: Run, Send, Events, History, the approvals and Cancel go
-// to the sandbox API's agent routes. Triggers, agent configs and the other
-// harness calls stay on the harness API (Agent.API).
+// to the sandbox API's agent routes. Only triggers (Trigger, BoundTrigger) use
+// the harness API.
 type AgentSandbox struct {
 	*Sandbox
 
@@ -29,21 +29,6 @@ func newAgentSandbox(c *Client, info godo.Sandbox) *AgentSandbox {
 	box := &AgentSandbox{Sandbox: newSandbox(c, info)}
 	box.Agent = &AgentHandle{box: box}
 	return box
-}
-
-// sessionSandbox is the sandbox record of a harness session: the session ID is
-// the sandbox ID.
-func sessionSandbox(s godo.HostedAgentSession) godo.Sandbox {
-	state := godo.SandboxStateUnspecified
-	switch s.Status {
-	case godo.HostedAgentSessionStatusReady, godo.HostedAgentSessionStatusDetached, godo.HostedAgentSessionStatusUpdating:
-		state = godo.SandboxStateRunning
-	case godo.HostedAgentSessionStatusPaused:
-		state = godo.SandboxStatePaused
-	case godo.HostedAgentSessionStatusProvisioning:
-		state = godo.SandboxStateCreating
-	}
-	return godo.Sandbox{ID: s.SessionID, State: state, CreatedAt: s.CreatedAt, WorkspaceID: s.WorkspaceID}
 }
 
 // SessionID is the agent's session ID, which is the sandbox ID.
