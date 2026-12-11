@@ -29,7 +29,6 @@ type Harness interface {
 	Refresh(ctx context.Context) error
 	WaitUntilReady(ctx context.Context, opts *WaitOptions) error
 	Destroy(ctx context.Context) error
-	UpdateConfig(ctx context.Context, manifestYAML string) (*godo.HostedAgentSessionConfigUpdateResponse, error)
 	Exec(ctx context.Context, argv []string, opts *godo.HostedAgentSandboxExecRequest) (*godo.HostedAgentSandboxExecResponse, error)
 }
 
@@ -87,11 +86,6 @@ func (h *AgentHandle) id() string                 { return h.box.Info.ID }
 
 // SessionID is the agent's session ID, which is the sandbox ID.
 func (h *AgentHandle) SessionID() string { return h.id() }
-
-// API is the harness service, for the calls the sandbox API does not cover
-// (triggers, configs, workspaces and so on). The sandbox ID is the session ID:
-// pass SessionID to them.
-func (h *AgentHandle) API() godo.HostedAgentsService { return h.box.client.API.HostedAgents }
 
 // Send sends a prompt without waiting and returns the run ID.
 func (h *AgentHandle) Send(ctx context.Context, text string) (string, error) {
@@ -223,14 +217,6 @@ func (h *AgentHandle) WaitUntilReady(ctx context.Context, opts *WaitOptions) err
 func (h *AgentHandle) Destroy(ctx context.Context) error {
 	_, err := h.api().Delete(ctx, h.id())
 	return err
-}
-
-// UpdateConfig changes the live config of the agent from a manifest, through
-// the harness API. See HostedAgentsService.UpdateSessionConfig for what it can
-// change.
-func (h *AgentHandle) UpdateConfig(ctx context.Context, manifestYAML string) (*godo.HostedAgentSessionConfigUpdateResponse, error) {
-	out, _, err := h.API().UpdateSessionConfig(ctx, h.id(), &godo.HostedAgentSessionConfigUpdateRequest{ManifestYAML: manifestYAML})
-	return out, err
 }
 
 // Exec runs a command in the sandbox and waits for it, as Exec.Run does. For

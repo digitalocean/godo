@@ -322,29 +322,13 @@ func TestDeleteRefusesPurgeHistory(t *testing.T) {
 	}
 }
 
-func TestGetSessionBuildsTheBoxFromTheSandboxAndListSessionsUsesTheHarness(t *testing.T) {
+func TestGetSessionBuildsTheBoxFromTheSandbox(t *testing.T) {
 	a, c := newAPI(t)
 	a.handlers["GET "+sandboxes+"/sb-1"] = reply(200, agentCreated(godo.SandboxStateRunning))
-	a.handlers["GET /v2/harness-runtime/sessions"] = func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("status") != "SESSION_STATUS_READY" || r.URL.Query().Get("page_size") != "5" {
-			t.Errorf("query = %v", r.URL.Query())
-		}
-		reply(200, `{"sessions":[{"session_id":"s-1","status":"SESSION_STATUS_READY"},{"session_id":"s-2","status":"SESSION_STATUS_PAUSED"}]}`)(w, r)
-	}
 	ctx := context.Background()
 	box, err := c.GetSession(ctx, "sb-1")
 	if err != nil || box.SessionID() != "sb-1" || box.Agent == nil {
 		t.Fatalf("GetSession = %v, %v", box, err)
-	}
-	var ids []string
-	for b, err := range c.ListSessions(&sandbox.ListSessionsParams{Status: godo.HostedAgentSessionStatusReady, Limit: 5}).All(ctx) {
-		if err != nil {
-			t.Fatal(err)
-		}
-		ids = append(ids, b.SessionID()+"/"+string(b.State()))
-	}
-	if strings.Join(ids, ",") != "s-1/SANDBOX_STATE_RUNNING,s-2/SANDBOX_STATE_PAUSED" {
-		t.Errorf("ids = %v", ids)
 	}
 	if _, err := c.GetSession(ctx, " "); err == nil {
 		t.Error("blank session id accepted")

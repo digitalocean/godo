@@ -47,9 +47,6 @@ func (noAgent) Resume(context.Context) error                       { return noAg
 func (noAgent) Refresh(context.Context) error                      { return noAgentErr() }
 func (noAgent) WaitUntilReady(context.Context, *WaitOptions) error { return noAgentErr() }
 func (noAgent) Destroy(context.Context) error                      { return noAgentErr() }
-func (noAgent) UpdateConfig(context.Context, string) (*godo.HostedAgentSessionConfigUpdateResponse, error) {
-	return nil, noAgentErr()
-}
 func (noAgent) Exec(context.Context, []string, *godo.HostedAgentSandboxExecRequest) (*godo.HostedAgentSandboxExecResponse, error) {
 	return nil, noAgentErr()
 }
