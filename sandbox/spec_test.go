@@ -88,13 +88,13 @@ func TestAgentEgressForms(t *testing.T) {
 		egress sandbox.Egress
 		want   string
 	}{
-		"none":         {sandbox.EgressNone(), `"egress":"none"`},
-		"unrestricted": {sandbox.EgressUnrestricted(), `"egress":"unrestricted"`},
-		"empty":        {sandbox.EgressHosts(), `"egress":[]`},
-		"ips":          {sandbox.EgressAllow([]string{"a.com"}, []string{"1.2.3.4"}), `"egress":{"allow_hosts":["a.com"],"allow_ips":["1.2.3.4"]}`},
+		"none":         {sandbox.EgressNone(), `"allow_internet_access":false`},
+		"unrestricted": {sandbox.EgressUnrestricted(), `"allow_internet_access":true`},
+		"empty":        {sandbox.EgressHosts(), `"allow_internet_access":false`},
+		"ips":          {sandbox.EgressAllow([]string{"a.com"}, []string{"1.2.3.4"}), `"network":{"allow_hosts":["a.com"],"allow_ips":["1.2.3.4"]}`},
 	} {
 		a, c := newAPI(t)
-		a.handlers["POST "+sessions] = reply(201, readySession())
+		a.handlers["POST "+sandboxes] = reply(201, agentCreated(godo.SandboxStateRunning))
 		if _, err := c.CreateAgent(context.Background(), &sandbox.AgentParams{Agent: &sandbox.Agent{Harness: "opencode"}, Egress: tc.egress}); err != nil {
 			t.Fatal(err)
 		}
@@ -104,20 +104,20 @@ func TestAgentEgressForms(t *testing.T) {
 	}
 }
 
-func TestPermissionsPutDenyAfterAllow(t *testing.T) {
+func TestPermissionsPutDenyBeforeAllow(t *testing.T) {
 	a, c := newAPI(t)
-	a.handlers["POST "+sessions] = reply(201, readySession())
+	a.handlers["POST "+sandboxes] = reply(201, agentCreated(godo.SandboxStateRunning))
 	_, err := c.CreateAgent(context.Background(), &sandbox.AgentParams{Agent: &sandbox.Agent{
 		Harness: "opencode",
 		Permissions: &sandbox.Permissions{
-			Deny:  []sandbox.ToolRule{sandbox.Bash("rm -rf *")},
 			Allow: []sandbox.ToolRule{sandbox.Tool("file.read"), sandbox.Bash("git *")},
+			Deny:  []sandbox.ToolRule{sandbox.Bash("rm -rf *")},
 		},
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `"rules":[{"action":"allow","tool":"file.read"},{"action":"allow","match":{"command":"git *"},"tool":"bash"},{"action":"deny","match":{"command":"rm -rf *"},"tool":"bash"}]`
+	want := `"rules":[{"tool":"bash","match":{"command":"rm -rf *"},"action":"deny"},{"tool":"file.read","action":"allow"},{"tool":"bash","match":{"command":"git *"},"action":"allow"}]`
 	if !strings.Contains(string(a.raw[0]), want) {
 		t.Errorf("body = %s", a.raw[0])
 	}

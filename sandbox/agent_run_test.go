@@ -17,8 +17,8 @@ func sseEvent(id, runID, kind, data string) string {
 }
 
 func serveRun(a *api, events ...string) {
-	a.handlers["POST "+sessions+"/s-1/input"] = reply(200, `{"run_id":"run-1"}`)
-	a.handlers["GET "+sessions+"/s-1/events"] = func(w http.ResponseWriter, r *http.Request) {
+	a.handlers["POST "+sandboxes+"/sb-1/agent/runs"] = reply(200, `{"run_id":"run-1"}`)
+	a.handlers["GET "+sandboxes+"/sb-1/agent/events"] = func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, strings.Join(events, ""))
 	}
@@ -69,8 +69,8 @@ func TestRunFailsWhenTheStreamEndsEarly(t *testing.T) {
 
 func TestRunTimesOutWithoutStoppingTheRun(t *testing.T) {
 	a, box := newAgent(t)
-	a.handlers["POST "+sessions+"/s-1/input"] = reply(200, `{"run_id":"run-1"}`)
-	a.handlers["GET "+sessions+"/s-1/events"] = func(w http.ResponseWriter, r *http.Request) {
+	a.handlers["POST "+sandboxes+"/sb-1/agent/runs"] = reply(200, `{"run_id":"run-1"}`)
+	a.handlers["GET "+sandboxes+"/sb-1/agent/events"] = func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(200)
 		w.(http.Flusher).Flush()
@@ -88,7 +88,7 @@ func TestRunHandsApprovalsToTheHandler(t *testing.T) {
 		sseEvent("e1", "run-1", "run.human_input_requested", `{"hitl_id":"h-1","payload":{"category":"permission","tool_name":"bash"}}`),
 		sseEvent("e2", "run-1", "run.completed", `{}`),
 	)
-	a.handlers["POST "+sessions+"/s-1/hitl/h-1"] = reply(204, "")
+	a.handlers["POST "+sandboxes+"/sb-1/agent/approvals/h-1"] = reply(204, "")
 	box.Agent.OnApproval = func(ctx context.Context, req *sandbox.ApprovalRequest) error {
 		if req.ID != "h-1" || req.Tool != "bash" || req.Category != "permission" {
 			t.Errorf("request = %+v", req)
@@ -106,7 +106,7 @@ func TestRunHandsApprovalsToTheHandler(t *testing.T) {
 
 func TestApproveRejectAndDeferByRequestID(t *testing.T) {
 	a, box := newAgent(t)
-	a.handlers["POST "+sessions+"/s-1/hitl/h-1"] = reply(204, "")
+	a.handlers["POST "+sandboxes+"/sb-1/agent/approvals/h-1"] = reply(204, "")
 	ctx := context.Background()
 	for _, f := range []func(context.Context, string, string) error{box.Agent.Approve, box.Agent.Reject, box.Agent.Defer} {
 		if err := f(ctx, "h-1", ""); err != nil {
@@ -121,7 +121,7 @@ func TestApproveRejectAndDeferByRequestID(t *testing.T) {
 
 func TestHistoryReplaysTheStoredEvents(t *testing.T) {
 	a, box := newAgent(t)
-	a.handlers["GET "+sessions+"/s-1/events"] = func(w http.ResponseWriter, r *http.Request) {
+	a.handlers["GET "+sandboxes+"/sb-1/agent/events"] = func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("replay_only") != "true" || r.URL.Query().Get("replay_from") != "e0" {
 			t.Errorf("query = %v", r.URL.Query())
 		}
@@ -141,37 +141,65 @@ func TestDetachIsUnsupported(t *testing.T) {
 	}
 }
 
-func TestHarnessCallsPassThrough(t *testing.T) {
+func TestEventsDropsRepeatedEventIDs(t *testing.T) {
 	a, box := newAgent(t)
-	a.handlers["POST "+sessions+"/s-1/checkpoints"] = reply(200, `{"checkpoint":{"checkpoint_id":"cp-1","status":"CHECKPOINT_STATUS_READY"}}`)
-	a.handlers["POST "+sessions+"/s-1/sandbox/exec"] = reply(200, `{"exit_code":0,"stdout":"hi\n"}`)
-	a.handlers["POST "+sessions+"/s-1/pause"] = reply(204, "")
-	a.handlers["GET "+sessions+"/s-1"] = reply(200, session("s-1", godo.HostedAgentSessionStatusPaused, "sb-1"))
-	ctx := context.Background()
-	cp, err := box.Agent.Checkpoint(ctx, "before")
-	if err != nil || cp.CheckpointID != "cp-1" || a.bodies[1]["label"] != "before" {
-		t.Errorf("checkpoint = %+v, %v", cp, err)
+	a.handlers["GET "+sandboxes+"/sb-1/agent/events"] = func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Last-Event-ID") != "e0" {
+			t.Errorf("Last-Event-ID = %q", r.Header.Get("Last-Event-ID"))
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, ": keepalive\n\n"+sseEvent("e1", "run-1", "run.started", `{}`)+sseEvent("e1", "run-1", "run.started", `{}`)+sseEvent("e2", "run-1", "run.completed", `{}`))
 	}
-	out, err := box.Agent.Exec(ctx, []string{"echo", "hi"}, &godo.HostedAgentSandboxExecRequest{Workdir: "/w"})
-	if err != nil || out.Stdout != "hi\n" || a.bodies[2]["workdir"] != "/w" {
-		t.Errorf("exec = %+v, %v", out, err)
+	stream, err := box.Agent.Events(context.Background(), &godo.SandboxAgentEventsOptions{ReplayFrom: "e0"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := box.Agent.Pause(ctx); err != nil || box.Status() != godo.HostedAgentSessionStatusPaused {
-		t.Errorf("pause: status %s, %v", box.Status(), err)
+	defer stream.Close()
+	var ids []string
+	for stream.Next() {
+		ids = append(ids, stream.Current().EventID)
 	}
-	if _, err := box.Agent.Exec(ctx, nil, nil); err == nil {
-		t.Error("empty argv accepted")
+	if stream.Err() != nil || strings.Join(ids, ",") != "e1,e2" {
+		t.Errorf("ids = %v, err = %v", ids, stream.Err())
 	}
 }
 
-func TestRollbackMovesTheSessionToTheNewSandbox(t *testing.T) {
+func TestCancelPostsToTheAgentRoute(t *testing.T) {
 	a, box := newAgent(t)
-	a.handlers["POST "+sessions+"/s-1/checkpoints/cp-1/rollback"] = reply(200, session("s-1", godo.HostedAgentSessionStatusReady, "sb-2"))
-	if err := box.Agent.Rollback(context.Background(), "cp-1"); err != nil {
-		t.Fatal(err)
+	a.handlers["POST "+sandboxes+"/sb-1/agent/cancel"] = reply(200, `{"outcome":"acked","run_id":"run-1"}`)
+	out, err := box.Agent.Cancel(context.Background(), "run-1")
+	if err != nil || out.Outcome != godo.SandboxAgentCancelAcked || a.bodies[1]["run_id"] != "run-1" {
+		t.Errorf("cancel = %+v, %v, body %v", out, err, a.bodies[1])
 	}
-	if box.SandboxID() != "sb-2" {
-		t.Errorf("sandbox id = %s", box.SandboxID())
+}
+
+func TestAgentLifecycleCallsUseTheSandboxRoutes(t *testing.T) {
+	a, box := newAgent(t)
+	a.handlers["POST "+sandboxes+"/sb-1/snapshots"] = reply(202, `{"snapshot":`+snapJSON("snap-1", godo.SandboxSnapshotStateCreating, "")+`}`)
+	a.handlers["POST "+sandboxes+"/sb-1/rollback"] = reply(200, agentCreated(godo.SandboxStateRunning))
+	a.handlers["POST "+sandboxes+"/sb-1/fork"] = reply(201, `{"forks":[{"sandbox":{"sandbox_id":"sb-2","state":"SANDBOX_STATE_RUNNING","snapshot_id":"snap-2"}},{"error":{"id":"x","message":"no capacity"}}]}`)
+	a.handlers["POST "+sandboxes+"/sb-1/exec"] = reply(200, stdout([]byte("hi\n"))+execExit(0, "5"))
+	ctx := context.Background()
+	cp, err := box.Agent.Checkpoint(ctx, "before")
+	if err != nil || cp.ID() != "snap-1" || a.bodies[1]["name"] != "before" {
+		t.Errorf("checkpoint = %+v, %v", cp, err)
+	}
+	if err := box.Agent.Rollback(ctx, "snap-1"); err != nil || a.bodies[2]["snapshot_id"] != "snap-1" {
+		t.Errorf("rollback: %v", err)
+	}
+	forks, err := box.Agent.Fork(ctx, "", 2)
+	if len(forks) != 1 || forks[0].SessionID() != "sb-2" || forks[0].Agent == nil || err == nil {
+		t.Errorf("forks = %v, err = %v", forks, err)
+	}
+	if _, err := box.Agent.Fork(ctx, "cp-1", 1); !sandbox.IsUnsupported(err) {
+		t.Errorf("fork from checkpoint: %v", err)
+	}
+	out, err := box.Agent.Exec(ctx, []string{"echo", "hi"}, &godo.HostedAgentSandboxExecRequest{Workdir: "/w"})
+	if err != nil || out.Stdout != "hi\n" {
+		t.Errorf("exec = %+v, %v", out, err)
+	}
+	if _, err := box.Agent.Exec(ctx, nil, nil); err == nil {
+		t.Error("empty argv accepted")
 	}
 }
 
