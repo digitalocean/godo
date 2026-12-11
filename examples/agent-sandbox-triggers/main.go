@@ -32,7 +32,16 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	agent := &sandbox.Agent{Harness: "opencode", Secrets: map[string]string{"MODEL_ACCESS_KEY": key}}
+	// A run has no person to ask, so a fresh trigger needs permissions that never ask:
+	// the API refuses the default ask policy.
+	agent := &sandbox.Agent{
+		Harness: "opencode",
+		Secrets: map[string]string{"MODEL_ACCESS_KEY": key},
+		Permissions: &sandbox.Permissions{
+			Default: sandbox.Allow,
+			Deny:    []sandbox.ToolRule{sandbox.Bash("rm -rf *")},
+		},
+	}
 	suffix := fmt.Sprint(time.Now().Unix())
 
 	// A fresh session for every firing.
