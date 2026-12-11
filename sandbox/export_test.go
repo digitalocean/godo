@@ -45,3 +45,6 @@ func SetPartURLBatch(n int) (restore func()) {
 
 // PollDelay is the wait after the attempt-th status poll.
 func PollDelay(attempt int) time.Duration { return pollDelay(attempt) }
+
+// TriggerBaseURL is the base URL trigger calls use.
+func TriggerBaseURL(c *Client) string { return c.triggerAPI().BaseURL.String() }

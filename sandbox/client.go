@@ -20,6 +20,12 @@ const (
 	DefaultSize = "mars-2vcpu-4gb"
 
 	defaultAPIURL = "https://api.digitalocean.com"
+
+	// triggerAPIURL is the Harness API host every trigger call goes to when
+	// the API URL is the default. Triggers are the only calls that use the
+	// Harness API, and they run in the mem1 region. The region is fixed: it
+	// is not a Config field, a parameter or an option of any trigger call.
+	triggerAPIURL = "https://api-mem1.digitalocean.com"
 )
 
 // Config configures a Client. The zero value reads everything from the
@@ -29,7 +35,10 @@ type Config struct {
 	// then DIGITALOCEAN_TOKEN.
 	Token string
 	// APIURL is the API origin. Defaults to DIGITALOCEAN_API_URL, then
-	// https://api.digitalocean.com.
+	// https://api.digitalocean.com. With the default, trigger calls go to the
+	// mem1 Harness host https://api-mem1.digitalocean.com and everything else
+	// to the default host. A custom URL serves every call, triggers included.
+	// There is no region option: sandbox triggers always run in mem1.
 	APIURL string
 }
 
@@ -37,6 +46,19 @@ type Config struct {
 type Client struct {
 	// API is the underlying godo client, for anything this package does not cover.
 	API *godo.Client
+
+	// triggers serves the trigger calls. NewClient sets it to a client for the
+	// mem1 Harness host when the API URL is the default. When nil (a custom API
+	// URL, or a Client built by hand) trigger calls use API.
+	triggers *godo.Client
+}
+
+// triggerAPI is the godo client for trigger calls.
+func (c *Client) triggerAPI() *godo.Client {
+	if c.triggers != nil {
+		return c.triggers
+	}
+	return c.API
 }
 
 // NewClient returns a Client. A nil cfg reads the environment.
@@ -59,7 +81,17 @@ func NewClient(cfg *Config) (*Client, error) {
 		apiURL = os.Getenv("DIGITALOCEAN_API_URL")
 	}
 	api := godo.NewFromToken(token)
-	if apiURL != "" && apiURL != defaultAPIURL {
+	var triggers *godo.Client
+	if apiURL == "" || strings.TrimRight(apiURL, "/") == defaultAPIURL {
+		// Default API URL: sandbox calls keep it, trigger calls use mem1.
+		triggers = godo.NewFromToken(token)
+		u, err := url.Parse(triggerAPIURL + "/")
+		if err != nil {
+			return nil, fmt.Errorf("sandbox: invalid trigger API URL: %w", err)
+		}
+		triggers.BaseURL = u
+		triggers.UserAgent = "godo-sandbox " + triggers.UserAgent
+	} else {
 		u, err := url.Parse(strings.TrimRight(apiURL, "/") + "/")
 		if err != nil {
 			return nil, fmt.Errorf("sandbox: invalid API URL: %w", err)
@@ -67,7 +99,7 @@ func NewClient(cfg *Config) (*Client, error) {
 		api.BaseURL = u
 	}
 	api.UserAgent = "godo-sandbox " + api.UserAgent
-	return &Client{API: api}, nil
+	return &Client{API: api, triggers: triggers}, nil
 }
 
 // CreateParams are the options for Create. Every field is optional.

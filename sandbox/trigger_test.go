@@ -238,3 +238,42 @@ func TestBoundTriggerLookup(t *testing.T) {
 		t.Errorf("BoundTrigger error = %v", err)
 	}
 }
+
+func TestTriggersUseMem1HostByDefault(t *testing.T) {
+	t.Setenv("DIGITALOCEAN_API_URL", "")
+	for _, apiURL := range []string{"", "https://api.digitalocean.com", "https://api.digitalocean.com/"} {
+		c, err := sandbox.NewClient(&sandbox.Config{Token: "tok", APIURL: apiURL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := sandbox.TriggerBaseURL(c); got != "https://api-mem1.digitalocean.com/" {
+			t.Errorf("APIURL %q: trigger base = %s", apiURL, got)
+		}
+		if got := c.API.BaseURL.String(); got != "https://api.digitalocean.com/" {
+			t.Errorf("APIURL %q: sandbox base = %s", apiURL, got)
+		}
+	}
+	t.Setenv("DIGITALOCEAN_API_URL", "https://env.example")
+	c, err := sandbox.NewClient(&sandbox.Config{Token: "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sandbox.TriggerBaseURL(c); got != "https://env.example/" {
+		t.Errorf("env URL: trigger base = %s", got)
+	}
+}
+
+func TestTriggersKeepACustomURL(t *testing.T) {
+	a, c := newAPI(t)
+	if got := sandbox.TriggerBaseURL(c); got != c.API.BaseURL.String() {
+		t.Fatalf("trigger base = %s, want %s", got, c.API.BaseURL)
+	}
+	a.handlers["POST "+triggers] = reply(201, triggerReply)
+	a.handlers["GET "+triggers+"/t-1"] = reply(200, `{"trigger":{"trigger_id":"t-1","kind":"cron","status":"active"}}`)
+	if _, err := c.CronTrigger(context.Background(), "0 9 * * *", &sandbox.TriggerParams{Prompt: "p", Manifest: []byte("harness: opencode")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.GetTrigger(context.Background(), "t-1"); err != nil {
+		t.Fatal(err)
+	}
+}
