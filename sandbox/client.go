@@ -150,6 +150,10 @@ type CreateParams struct {
 	// characters. When empty, Create sends a new random key, the same one on
 	// every retry of that call. To retry across calls or processes, set your own.
 	IdempotencyKey string
+	// MaxTimeoutSeconds is the optional lifetime of the sandbox in whole
+	// seconds (60 to 86400), counted from when it becomes ready. When the
+	// deadline passes, the sandbox is deleted, whether running or paused.
+	MaxTimeoutSeconds *int32
 }
 
 // Create creates a sandbox. It returns once the sandbox is running. A nil
@@ -250,6 +254,7 @@ func (c *Client) Create(ctx context.Context, params *CreateParams) (*Sandbox, er
 		WorkspaceID:           params.WorkspaceID,
 		IngressPorts:          params.IngressPorts,
 		IdempotencyKey:        params.IdempotencyKey,
+		MaxTimeoutSeconds:     params.MaxTimeoutSeconds,
 	})
 	if err != nil {
 		return nil, err
