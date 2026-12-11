@@ -53,7 +53,11 @@ func main() {
 			continue
 		}
 		old++
-		fmt.Printf("%s  %s  %s  age %s\n", sb.ID(), sb.State(), sb.Template(), age.Round(time.Second))
+		kind := "sandbox"
+		if sb.HasAgent() { // the list record carries the agent: no extra request
+			kind = "agent sandbox (" + sb.Info.Agent.Harness + ")"
+		}
+		fmt.Printf("%s  %s  %s  %s  age %s\n", sb.ID(), kind, sb.State(), sb.Template(), age.Round(time.Second))
 		if deleteThem {
 			if _, err := sb.Kill(ctx); err != nil {
 				panic(err)
