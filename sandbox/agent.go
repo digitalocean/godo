@@ -67,6 +67,9 @@ type AgentParams struct {
 	// Secrets are credentials for the agent, added to Agent.Secrets. A Secret
 	// with a URL is sent only to that URL. A Secret bound to hosts is refused.
 	Secrets map[string]Secret
+	// MaxTimeoutSeconds is the optional lifetime of the sandbox in whole
+	// seconds (60 to 86400), counted from when it becomes ready.
+	MaxTimeoutSeconds *int32
 }
 
 // CreateAgent creates a sandbox with an agent in it and returns once the

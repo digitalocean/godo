@@ -49,6 +49,9 @@ func (p *AgentParams) createRequest() (*godo.SandboxCreateRequest, error) {
 	if req.SizeSlug == "" {
 		req.SizeSlug = DefaultSize
 	}
+	if p.MaxTimeoutSeconds != nil {
+		req.MaxTimeoutSeconds = p.MaxTimeoutSeconds
+	}
 	for name := range req.Agent.Secrets {
 		if _, dup := req.EnvVars[name]; dup {
 			return nil, fmt.Errorf("sandbox: %s is in both the agent's secrets and its environment", name)
