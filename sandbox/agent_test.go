@@ -2,7 +2,6 @@ package sandbox_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -14,67 +13,79 @@ import (
 	"github.com/digitalocean/godo/sandbox"
 )
 
-const sessions = "/v2/harness-runtime/sessions"
+const sandboxes = "/v2/sandboxes"
 
-func session(id string, status godo.HostedAgentSessionStatus, sandboxID string) string {
-	return fmt.Sprintf(`{"session":{"session_id":%q,"status":%q,"sandbox_id":%q,"config_id":"cfg-1","created_at":"2026-11-20T12:00:00Z","last_event_at":"2026-11-20T12:00:00Z"}}`,
-		id, status, sandboxID)
-}
-
-func readySession() string {
-	return session("s-1", godo.HostedAgentSessionStatusReady, "sb-1")
+func agentCreated(state godo.SandboxState) string {
+	return `{"sandbox":` + raw("sb-1", state) + `}`
 }
 
 func newAgent(t *testing.T) (*api, *sandbox.AgentSandbox) {
 	t.Helper()
 	a, c := newAPI(t)
-	a.handlers["POST "+sessions] = reply(201, readySession())
-	box, err := c.CreateAgent(context.Background(), &sandbox.AgentParams{Agent: &sandbox.Agent{Harness: "opencode"}})
+	a.handlers["POST "+sandboxes] = reply(201, agentCreated(godo.SandboxStateRunning))
+	box, err := c.CreateAgent(context.Background(), &sandbox.AgentParams{Agent: &sandbox.Agent{Harness: "claude-code"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return a, box
 }
 
-func TestCreateAgentSendsTheManifestAndReturnsAnAgentSandbox(t *testing.T) {
+func TestCreateAgentUsesTheSandboxCreateRouteWithAnAgent(t *testing.T) {
 	a, c := newAPI(t)
-	a.handlers["POST "+sessions] = func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		if q.Get("name") != "demo" || q.Get("manage_model_access_key") != "true" || r.Header.Get("Content-Type") != "application/x-yaml" {
-			t.Errorf("query %v, content type %q", q, r.Header.Get("Content-Type"))
-		}
-		reply(201, readySession())(w, r)
+	a.handlers["POST "+sandboxes] = func(w http.ResponseWriter, r *http.Request) {
+		reply(201, agentCreated(godo.SandboxStateRunning))(w, r)
 	}
 	box, err := c.CreateAgent(context.Background(), &sandbox.AgentParams{
-		Name: "demo",
 		Agent: &sandbox.Agent{
-			Harness:     "opencode",
-			Model:       "anthropic-claude-sonnet-5.5",
-			Env:         map[string]string{"A": "1"},
-			Secrets:     map[string]string{"KEY": "k"},
-			Permissions: &sandbox.Permissions{Default: sandbox.Ask, Allow: []sandbox.ToolRule{sandbox.Bash("git *")}},
+			Harness: "claude-code",
+			Model:   "anthropic-claude-sonnet-4",
+			Env:     map[string]string{"A": "1"},
+			Secrets: map[string]string{"KEY": "k"},
+			Permissions: &sandbox.Permissions{
+				Default: sandbox.Ask,
+				Allow:   []sandbox.ToolRule{sandbox.Bash("git *")},
+				Deny:    []sandbox.ToolRule{sandbox.Bash("rm -rf *")},
+			},
 		},
 		Image:   ptr(sandbox.Named("acme-tools")),
 		Egress:  sandbox.EgressHosts("api.github.com"),
-		Secrets: map[string]sandbox.Secret{"TOKEN": {Value: "t"}},
+		Secrets: map[string]sandbox.Secret{"TOKEN": {Value: "t", URL: "https://api.example.com/v1/"}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if box.SessionID() != "s-1" || box.SandboxID() != "sb-1" || box.Status() != godo.HostedAgentSessionStatusReady {
-		t.Errorf("box = %s %s %s", box.SessionID(), box.SandboxID(), box.Status())
+	if box.SessionID() != "sb-1" || box.SandboxID() != "sb-1" || box.ID() != "sb-1" || box.State() != godo.SandboxStateRunning {
+		t.Errorf("box = %s %s %s", box.SessionID(), box.SandboxID(), box.State())
 	}
-	m := a.bodies[0]
-	env, _ := m["env"].(map[string]interface{})
-	secrets, _ := m["secrets"].(map[string]interface{})
-	perms, _ := m["permissions"].(map[string]interface{})
-	rules, _ := perms["rules"].([]interface{})
-	if m["harness"] != "opencode" || m["template"] != "acme-tools" || env["HARNESS_INFERENCE_MODEL"] != "anthropic-claude-sonnet-5.5" ||
-		env["A"] != "1" || secrets["KEY"] != "k" || secrets["TOKEN"] != "t" || perms["default"] != "ask" || len(rules) != 1 {
-		t.Errorf("manifest = %v", m)
+	b := a.bodies[0]
+	agent, _ := b["agent"].(map[string]any)
+	perms, _ := agent["permissions"].(map[string]any)
+	rules, _ := perms["rules"].([]any)
+	secrets, _ := agent["secrets"].(map[string]any)
+	token, _ := secrets["TOKEN"].(map[string]any)
+	env, _ := b["env_vars"].(map[string]any)
+	net, _ := b["network"].(map[string]any)
+	hosts, _ := net["allow_hosts"].([]any)
+	if b["template"] != "acme-tools" || b["size_slug"] != sandbox.DefaultSize || agent["harness"] != "claude-code" ||
+		agent["model"] != "anthropic-claude-sonnet-4" || env["A"] != "1" || perms["default"] != "ask" || len(rules) != 2 ||
+		secrets["KEY"].(map[string]any)["value"] != "k" || token["value"] != "t" || token["url"] != "https://api.example.com/v1/" ||
+		len(hosts) != 1 || hosts[0] != "api.github.com" {
+		t.Errorf("body = %v", b)
 	}
-	if hosts, _ := m["egress"].([]interface{}); len(hosts) != 1 || hosts[0] != "api.github.com" {
-		t.Errorf("egress = %v", m["egress"])
+	// The first rule that matches applies, so a deny comes first.
+	if first := rules[0].(map[string]any); first["action"] != "deny" || first["tool"] != "bash" {
+		t.Errorf("rules = %v", rules)
+	}
+}
+
+func TestCreateAgentDefaultsTheTemplateToTheHarness(t *testing.T) {
+	a, c := newAPI(t)
+	a.handlers["POST "+sandboxes] = reply(201, agentCreated(godo.SandboxStateRunning))
+	if _, err := c.CreateAgent(context.Background(), &sandbox.AgentParams{Agent: &sandbox.Agent{Harness: "claude-code"}, Egress: sandbox.EgressNone()}); err != nil {
+		t.Fatal(err)
+	}
+	if a.bodies[0]["template"] != "coding-claude-code" || a.bodies[0]["allow_internet_access"] != false {
+		t.Errorf("body = %v", a.bodies[0])
 	}
 }
 
@@ -83,19 +94,22 @@ func ptr[T any](v T) *T { return &v }
 func TestCreateAgentRefusesBeforeAnyRequest(t *testing.T) {
 	a, c := newAPI(t)
 	hosted := sandbox.Secret{Value: "v", Hosts: []string{"api.example.com"}}
+	cc := &sandbox.Agent{Harness: "claude-code"}
 	cases := map[string]*sandbox.AgentParams{
 		"nil":            nil,
 		"neither":        {},
-		"both":           {Agent: &sandbox.Agent{Harness: "opencode"}, Manifest: []byte("harness: opencode")},
+		"both":           {Agent: cc, Manifest: []byte("harness: claude-code")},
 		"no agent":       {Agent: &sandbox.Agent{Harness: "none"}},
 		"manifest none":  {Manifest: []byte("harness: sandbox\n")},
 		"manifest json":  {Manifest: []byte(`{"env":{}}`)},
-		"layered":        {Manifest: []byte("harness: opencode"), Egress: sandbox.EgressNone()},
-		"model twice":    {Agent: &sandbox.Agent{Harness: "opencode", Model: "m", Env: map[string]string{"HARNESS_INFERENCE_MODEL": "x"}}},
-		"bound secret":   {Agent: &sandbox.Agent{Harness: "opencode"}, Secrets: map[string]sandbox.Secret{"K": hosted}},
-		"duplicate":      {Agent: &sandbox.Agent{Harness: "opencode", Secrets: map[string]string{"K": "1"}}, Secrets: map[string]sandbox.Secret{"K": {Value: "2"}}},
-		"registry image": {Agent: &sandbox.Agent{Harness: "opencode"}, Image: ptr(sandbox.FromRegistry("ghcr.io/a/b@sha256:1"))},
-		"bad default":    {Agent: &sandbox.Agent{Harness: "opencode", Permissions: &sandbox.Permissions{Default: "maybe"}}},
+		"layered":        {Manifest: []byte("harness: claude-code"), Egress: sandbox.EgressNone()},
+		"bound secret":   {Agent: cc, Secrets: map[string]sandbox.Secret{"K": hosted}},
+		"duplicate":      {Agent: &sandbox.Agent{Harness: "claude-code", Secrets: map[string]string{"K": "1"}}, Secrets: map[string]sandbox.Secret{"K": {Value: "2"}}},
+		"env and secret": {Agent: &sandbox.Agent{Harness: "claude-code", Env: map[string]string{"K": "1"}, Secrets: map[string]string{"K": "2"}}},
+		"registry image": {Agent: cc, Image: ptr(sandbox.FromRegistry("ghcr.io/a/b@sha256:1"))},
+		"bad default":    {Agent: &sandbox.Agent{Harness: "claude-code", Permissions: &sandbox.Permissions{Default: "maybe"}}},
+		"name":           {Agent: cc, Name: "demo"},
+		"managed key":    {Agent: cc, ManageModelAccessKey: ptr(false)},
 	}
 	for name, p := range cases {
 		if _, err := c.CreateAgent(context.Background(), p); err == nil {
@@ -105,249 +119,198 @@ func TestCreateAgentRefusesBeforeAnyRequest(t *testing.T) {
 	if len(a.calls) != 0 {
 		t.Errorf("requests: %v", a.calls)
 	}
-	_, err := c.CreateAgent(context.Background(), &sandbox.AgentParams{Agent: &sandbox.Agent{Harness: "opencode"}, Secrets: map[string]sandbox.Secret{"K": hosted}})
-	if !sandbox.IsUnsupported(err) {
-		t.Errorf("host-bound secret: %v", err)
+	for _, p := range []*sandbox.AgentParams{cases["bound secret"], cases["name"], cases["managed key"]} {
+		if _, err := c.CreateAgent(context.Background(), p); !sandbox.IsUnsupported(err) {
+			t.Errorf("want an unsupported error, got %v", err)
+		}
 	}
 }
 
-func TestCreateAgentAcceptsAYAMLManifestAndCanSkipTheManagedKey(t *testing.T) {
+func TestCreateAgentSplitsAManifest(t *testing.T) {
 	a, c := newAPI(t)
-	a.handlers["POST "+sessions] = func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Has("manage_model_access_key") {
-			t.Errorf("query = %v", r.URL.Query())
-		}
-		reply(201, readySession())(w, r)
+	a.handlers["POST "+sandboxes] = reply(201, agentCreated(godo.SandboxStateRunning))
+	manifest := `
+agent: claude-code
+model: anthropic-claude-sonnet-4
+template: acme-tools
+size_slug: mars-4vcpu-8gb
+workspace_id: ws-1
+ingress_ports: [3000]
+env:
+  A: "1"
+  HARNESS_INFERENCE_MODEL: ignored-by-model-key
+secrets:
+  KEY: k
+  GH:
+    value: v
+    url: https://api.github.com/
+    scheme: raw
+permissions:
+  default: ask
+  rules:
+    - {tool: bash, action: deny, match: {command: "rm *"}}
+system_prompt: Be brief.
+skills:
+  - {name: review, description: d, instructions: i}
+tools:
+  - {name: do.actions}
+egress:
+  allow_hosts: [github.com]
+  allow_ips: [1.2.3.4]
+`
+	if _, err := c.CreateAgent(context.Background(), &sandbox.AgentParams{Manifest: []byte(manifest)}); err == nil || !strings.Contains(err.Error(), "model or env.HARNESS_INFERENCE_MODEL") {
+		t.Fatalf("model twice: %v", err)
 	}
-	_, err := c.CreateAgent(context.Background(), &sandbox.AgentParams{
-		Manifest: []byte("harness: opencode\nenv: {}\n"), ManageModelAccessKey: ptr(false),
-	})
-	if err != nil {
+	manifest = strings.Replace(manifest, "  HARNESS_INFERENCE_MODEL: ignored-by-model-key\n", "", 1)
+	if _, err := c.CreateAgent(context.Background(), &sandbox.AgentParams{Manifest: []byte(manifest)}); err != nil {
 		t.Fatal(err)
 	}
-	if string(a.raw[0]) != "harness: opencode\nenv: {}\n" {
-		t.Errorf("body = %q", a.raw[0])
+	b := a.bodies[0]
+	agent := b["agent"].(map[string]any)
+	env := b["env_vars"].(map[string]any)
+	net := b["network"].(map[string]any)
+	gh := agent["secrets"].(map[string]any)["GH"].(map[string]any)
+	if b["template"] != "acme-tools" || b["size_slug"] != "mars-4vcpu-8gb" || b["workspace_id"] != "ws-1" || fmt.Sprint(b["ingress_ports"]) != "[3000]" ||
+		env["A"] != "1" || agent["harness"] != "claude-code" || agent["model"] != "anthropic-claude-sonnet-4" || agent["system_prompt"] != "Be brief." ||
+		agent["secrets"].(map[string]any)["KEY"].(map[string]any)["value"] != "k" || gh["scheme"] != "raw" || gh["url"] != "https://api.github.com/" ||
+		len(agent["skills"].([]any)) != 1 || len(agent["tools"].([]any)) != 1 ||
+		agent["permissions"].(map[string]any)["rules"].([]any)[0].(map[string]any)["match"].(map[string]any)["command"] != "rm *" ||
+		fmt.Sprint(net["allow_hosts"]) != "[github.com]" || fmt.Sprint(net["allow_ips"]) != "[1.2.3.4]" {
+		t.Errorf("body = %v", b)
 	}
 }
 
-func TestCreateAgentWaitsUntilTheSessionIsReady(t *testing.T) {
+func TestCreateAgentManifestKeysWithNoHomeAreRefused(t *testing.T) {
 	a, c := newAPI(t)
-	a.handlers["POST "+sessions] = reply(201, session("s-1", godo.HostedAgentSessionStatusProvisioning, ""))
+	for manifest, key := range map[string]string{
+		"harness: claude-code\nname: demo\n":                                                     `"name"`,
+		"harness: claude-code\nidle_timeout: 5\n":                                                `"idle_timeout"`,
+		"harness: claude-code\nmounts: []\n":                                                     `"mounts"`,
+		"harness: claude-code\nskills: [{name: a, description: b, instructions: c, bogus: 1}]\n": `"bogus"`,
+		"harness: claude-code\npermissions: {bogus: 1}\n":                                        `"bogus"`,
+		"harness: claude-code\nsecrets: {K: {value: v, bogus: 1}}\n":                             `"secrets.K.bogus"`,
+		"harness: claude-code\nnetwork: {allow_hosts: [a.com], bogus: 1}\n":                      `"bogus"`,
+		"apiVersion: agents.digitalocean.com/v1alpha1\nkind: Agent\n":                            `"apiVersion"`,
+	} {
+		_, err := c.CreateAgent(context.Background(), &sandbox.AgentParams{Manifest: []byte(manifest)})
+		if !sandbox.IsUnsupported(err) || !strings.Contains(err.Error(), "Manifest key "+key) {
+			t.Errorf("%q: want an unsupported error naming %s, got %v", manifest, key, err)
+		}
+	}
+	if len(a.calls) != 0 {
+		t.Errorf("requests: %v", a.calls)
+	}
+}
+
+func TestCreateAgentWaitsUntilTheSandboxIsRunning(t *testing.T) {
+	a, c := newAPI(t)
+	a.handlers["POST "+sandboxes] = reply(201, agentCreated(godo.SandboxStateCreating))
 	var reads atomic.Int32
-	a.handlers["GET "+sessions+"/s-1"] = func(w http.ResponseWriter, r *http.Request) {
+	a.handlers["GET "+sandboxes+"/sb-1"] = func(w http.ResponseWriter, r *http.Request) {
 		if reads.Add(1) < 2 {
-			reply(200, session("s-1", godo.HostedAgentSessionStatusProvisioning, ""))(w, r)
+			reply(200, agentCreated(godo.SandboxStateCreating))(w, r)
 			return
 		}
-		reply(200, readySession())(w, r)
+		reply(200, agentCreated(godo.SandboxStateRunning))(w, r)
 	}
 	box, err := c.CreateAgent(context.Background(), &sandbox.AgentParams{
-		Agent: &sandbox.Agent{Harness: "opencode"}, Wait: &sandbox.WaitOptions{PollInterval: time.Millisecond},
+		Agent: &sandbox.Agent{Harness: "claude-code"}, Wait: &sandbox.WaitOptions{PollInterval: time.Millisecond},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if box.SandboxID() != "sb-1" {
-		t.Errorf("sandbox id %q", box.SandboxID())
+	if box.State() != godo.SandboxStateRunning {
+		t.Errorf("state %q", box.State())
 	}
 }
 
 func TestCreateAgentNoWaitReturnsAtOnce(t *testing.T) {
 	a, c := newAPI(t)
-	a.handlers["POST "+sessions] = reply(201, session("s-1", godo.HostedAgentSessionStatusProvisioning, ""))
-	box, err := c.CreateAgent(context.Background(), &sandbox.AgentParams{Agent: &sandbox.Agent{Harness: "opencode"}, NoWait: true})
+	a.handlers["POST "+sandboxes] = reply(201, agentCreated(godo.SandboxStateCreating))
+	box, err := c.CreateAgent(context.Background(), &sandbox.AgentParams{Agent: &sandbox.Agent{Harness: "claude-code"}, NoWait: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(a.calls) != 1 || box.SandboxID() != "" {
-		t.Errorf("calls %v, sandbox %q", a.calls, box.SandboxID())
+	if len(a.calls) != 1 || box.State() != godo.SandboxStateCreating {
+		t.Errorf("calls %v, state %q", a.calls, box.State())
 	}
 }
 
-func TestCreateAgentDestroysASessionThatFails(t *testing.T) {
+func TestCreateAgentDeletesASandboxThatDoesNotRun(t *testing.T) {
 	a, c := newAPI(t)
-	a.handlers["POST "+sessions] = reply(201, session("s-1", godo.HostedAgentSessionStatusFailed, ""))
-	a.handlers["DELETE "+sessions+"/s-1"] = reply(204, "")
-	a.handlers["DELETE /v2/harness-runtime/configs/cfg-1"] = reply(204, "")
-	_, err := c.CreateAgent(context.Background(), &sandbox.AgentParams{Agent: &sandbox.Agent{Harness: "opencode"}})
-	if err == nil || !strings.Contains(err.Error(), "will not become ready") {
+	a.handlers["POST "+sandboxes] = reply(201, agentCreated(godo.SandboxStatePaused))
+	a.handlers["DELETE "+sandboxes+"/sb-1"] = reply(204, "")
+	_, err := c.CreateAgent(context.Background(), &sandbox.AgentParams{Agent: &sandbox.Agent{Harness: "claude-code"}})
+	if err == nil || !strings.Contains(err.Error(), "will not become running") {
 		t.Errorf("err = %v", err)
 	}
-	if len(a.calls) != 3 {
+	if len(a.calls) != 2 || a.calls[1] != "DELETE "+sandboxes+"/sb-1" {
 		t.Errorf("calls = %v", a.calls)
 	}
 }
 
-func TestExecRunsThroughTheHarnessAndReturnsAnExecResult(t *testing.T) {
+func TestAnAgentSandboxHasEveryBareSandboxFeature(t *testing.T) {
 	a, box := newAgent(t)
-	a.handlers["POST "+sessions+"/s-1/sandbox/exec"] = reply(200, `{"exit_code":3,"stdout":"hi\n","stderr":"oops"}`)
+	a.handlers["POST "+sandboxes+"/sb-1/exec"] = reply(200, stdout([]byte("hi\n"))+execExit(0, "5"))
+	a.handlers["GET "+sandboxes+"/sb-1/files/list"] = reply(200, `{"entries":[]}`)
+	a.handlers["POST "+sandboxes+"/sb-1/snapshots"] = reply(202, `{"snapshot":`+snapJSON("snap-1", godo.SandboxSnapshotStateCreating, "")+`}`)
+	a.handlers["GET "+sandboxes+"/sb-1"] = reply(200, agentCreated(godo.SandboxStateRunning))
 	ctx := context.Background()
-	res, err := box.Exec.RunShell(ctx, "echo hi; exit 3", &sandbox.ExecOptions{Cwd: "/w", Timeout: 1500 * time.Millisecond})
-	if err != nil {
-		t.Fatal(err)
+	res, err := box.Exec.RunShell(ctx, "echo hi", &sandbox.ExecOptions{EnvVars: map[string]string{"A": "1"}, Stdin: []byte("in"), OnStdout: func(string) {}})
+	if err != nil || res.Stdout != "hi\n" {
+		t.Fatalf("exec = %+v, %v", res, err)
 	}
-	if res.OK || res.ExitCode != 3 || res.Stdout != "hi\n" || res.Stderr != "oops" || res.DurationMS < 0 {
-		t.Errorf("result = %+v", res)
+	if _, err := box.Files.List(ctx, "/workspace", nil); err != nil {
+		t.Errorf("Files.List: %v", err)
 	}
-	body := a.bodies[len(a.bodies)-1]
-	argv := body["argv"].([]any)
-	if len(argv) != 7 || argv[0] != "runuser" || argv[1] != "-u" || argv[2] != "agent" || argv[3] != "--" || argv[4] != "bash" || argv[5] != "-lc" || body["workdir"] != "/w" || body["timeout_seconds"] != float64(2) {
-		t.Errorf("body = %v", body)
+	if _, err := box.CreateSnapshot(ctx, nil); err != nil {
+		t.Errorf("CreateSnapshot: %v", err)
 	}
-	res, err = box.Exec.Run(ctx, []string{"false"}, &sandbox.ExecOptions{Check: true})
-	var cmdErr *sandbox.CommandError
-	if !errors.As(err, &cmdErr) || res == nil || cmdErr.Result.ExitCode != 3 {
-		t.Errorf("check: %+v, %v", res, err)
+	if ok, err := box.IsRunning(ctx); err != nil || !ok {
+		t.Errorf("IsRunning = %v, %v", ok, err)
 	}
-	for _, call := range a.calls[1:] {
-		if strings.Contains(call, "/v2/sandboxes") {
-			t.Errorf("call %s is on the sandbox API", call)
+	if info, err := box.SandboxInfo(ctx); err != nil || info.ID != "sb-1" {
+		t.Errorf("SandboxInfo = %v, %v", info, err)
+	}
+	if box.Commands == nil {
+		t.Error("no Commands")
+	}
+	for _, call := range a.calls {
+		if strings.Contains(call, "harness-runtime") {
+			t.Errorf("call %s is on the harness API", call)
 		}
 	}
 }
 
-func TestExecUserWrapper(t *testing.T) {
+func TestPauseAndResumeUseTheSandboxRoutes(t *testing.T) {
 	a, box := newAgent(t)
-	a.handlers["POST "+sessions+"/s-1/sandbox/exec"] = reply(200, `{"exit_code":0,"stdout":"","stderr":""}`)
+	a.handlers["POST "+sandboxes+"/sb-1/pause"] = reply(200, agentCreated(godo.SandboxStatePaused))
+	a.handlers["POST "+sandboxes+"/sb-1/resume"] = reply(200, agentCreated(godo.SandboxStateRunning))
 	ctx := context.Background()
-	last := func() []any { return a.bodies[len(a.bodies)-1]["argv"].([]any) }
-	join := func(v []any) string {
-		parts := make([]string, len(v))
-		for i, x := range v {
-			parts[i] = x.(string)
-		}
-		return strings.Join(parts, "|")
+	if err := box.Pause(ctx); err != nil || box.State() != godo.SandboxStatePaused {
+		t.Fatalf("pause: %s, %v", box.State(), err)
 	}
-	cases := []struct {
-		name string
-		run  func() error
-		want string
-	}{
-		{"shell default", func() error { _, err := box.Exec.RunShell(ctx, "id", nil); return err }, "runuser|-u|agent|--|bash|-lc|id"},
-		{"argv default", func() error { _, err := box.Exec.Run(ctx, []string{"ls", "-la"}, nil); return err }, "runuser|-u|agent|--|ls|-la"},
-		{"root", func() error { _, err := box.Exec.RunShell(ctx, "id", &sandbox.ExecOptions{User: "root"}); return err }, "bash|-lc|id"},
-		{"uid 0", func() error { _, err := box.Exec.Run(ctx, []string{"id"}, &sandbox.ExecOptions{User: "0"}); return err }, "id"},
-		{"custom", func() error {
-			_, err := box.Exec.Run(ctx, []string{"id"}, &sandbox.ExecOptions{User: "bob"})
-			return err
-		}, "runuser|-u|bob|--|id"},
-	}
-	for _, c := range cases {
-		if err := c.run(); err != nil {
-			t.Fatalf("%s: %v", c.name, err)
-		}
-		if got := join(last()); got != c.want {
-			t.Errorf("%s: argv = %s, want %s", c.name, got, c.want)
-		}
-	}
-	if _, err := box.Exec.Run(ctx, []string{"id"}, &sandbox.ExecOptions{User: "a b", Cwd: "/w"}); err == nil || !strings.Contains(err.Error(), "whitespace") {
-		t.Errorf("bad user: %v", err)
-	}
-	if _, err := box.Exec.Run(ctx, []string{"pwd"}, &sandbox.ExecOptions{Cwd: "/tmp"}); err != nil {
-		t.Fatal(err)
-	}
-	if a.bodies[len(a.bodies)-1]["workdir"] != "/tmp" {
-		t.Errorf("body = %v", a.bodies[len(a.bodies)-1])
-	}
-	if n := len(a.bodies); n != len(cases)+2 {
-		t.Errorf("bad user sent a request: %d bodies", n)
+	if err := box.Agent.Resume(ctx); err != nil || box.State() != godo.SandboxStateRunning {
+		t.Fatalf("resume: %s, %v", box.State(), err)
 	}
 }
 
-func TestExecRefusesOptionsTheHarnessCannotHonor(t *testing.T) {
+func TestKillDeletesTheSandboxOnly(t *testing.T) {
 	a, box := newAgent(t)
-	ctx := context.Background()
-	for name, opts := range map[string]*sandbox.ExecOptions{
-		"env":      {EnvVars: map[string]string{"A": "1"}},
-		"stdin":    {Stdin: []byte("x")},
-		"callback": {OnStdout: func(string) {}},
-	} {
-		if _, err := box.Exec.Run(ctx, []string{"x"}, opts); !sandbox.IsUnsupported(err) || !strings.Contains(err.Error(), "box.Agent.Exec") {
-			t.Errorf("%s: err = %v", name, err)
-		}
-	}
-	if _, err := box.Exec.Start(ctx, []string{"x"}, nil); !sandbox.IsUnsupported(err) {
-		t.Errorf("Start: %v", err)
-	}
-	if _, err := box.Exec.Stream(ctx, []string{"x"}, nil); !sandbox.IsUnsupported(err) {
-		t.Errorf("Stream: %v", err)
-	}
-	if len(a.calls) != 1 {
-		t.Errorf("calls = %v", a.calls)
-	}
-}
-
-func TestSandboxAPIMembersAreRefusedOnAnAgentSandbox(t *testing.T) {
-	a, box := newAgent(t)
-	ctx := context.Background()
-	_, infoErr := box.SandboxInfo(ctx)
-	_, runErr := box.IsRunning(ctx)
-	_, snapErr := box.CreateSnapshot(ctx, nil)
-	for name, err := range map[string]error{"Commands": box.Commands(), "Files": box.Files(), "SandboxInfo": infoErr, "IsRunning": runErr, "CreateSnapshot": snapErr} {
-		if !sandbox.IsUnsupported(err) || !strings.Contains(err.Error(), `an agent sandbox (kind "session") has no box.`+name) {
-			t.Errorf("%s: err = %v", name, err)
-		}
-	}
-	if !strings.Contains(infoErr.Error(), "box.Agent.Refresh") || strings.Contains(box.Files().Error(), "use") {
-		t.Errorf("messages: %v / %v", infoErr, box.Files())
-	}
-	if len(a.calls) != 1 {
-		t.Errorf("calls = %v", a.calls)
-	}
-}
-
-func TestPauseAndResumePauseTheSession(t *testing.T) {
-	a, box := newAgent(t)
-	a.handlers["POST "+sessions+"/s-1/pause"] = reply(204, "")
-	a.handlers["POST "+sessions+"/s-1/resume"] = reply(204, "")
-	a.handlers["GET "+sessions+"/s-1"] = reply(200, session("s-1", godo.HostedAgentSessionStatusPaused, "sb-1"))
-	ctx := context.Background()
-	if err := box.Pause(ctx); err != nil || box.Status() != godo.HostedAgentSessionStatusPaused {
-		t.Fatalf("pause: %s, %v", box.Status(), err)
-	}
-	if err := box.Resume(ctx); err != nil {
-		t.Fatal(err)
-	}
-	for _, call := range a.calls[1:] {
-		if !strings.Contains(call, sessions) {
-			t.Errorf("call %s is not on the harness API", call)
-		}
-	}
-}
-
-func TestKillDestroysTheSessionAndItsConfig(t *testing.T) {
-	a, box := newAgent(t)
-	a.handlers["DELETE "+sessions+"/s-1"] = reply(204, "")
-	a.handlers["DELETE /v2/harness-runtime/configs/cfg-1"] = reply(204, "")
-	ctx := context.Background()
-	if ok, err := box.Kill(ctx); err != nil || !ok {
-		t.Fatalf("Kill = %v, %v", ok, err)
-	}
-	want := []string{"POST " + sessions, "DELETE " + sessions + "/s-1", "DELETE /v2/harness-runtime/configs/cfg-1"}
-	if strings.Join(a.calls, ",") != strings.Join(want, ",") {
-		t.Errorf("calls = %v", a.calls)
-	}
-}
-
-func TestKillOfAGoneSessionIsFalseAndStillDeletesTheConfig(t *testing.T) {
-	a, box := newAgent(t)
-	a.handlers["DELETE "+sessions+"/s-1"] = reply(404, `{"id":"not_found","message":"session not found"}`)
-	a.handlers["DELETE /v2/harness-runtime/configs/cfg-1"] = reply(204, "")
-	ok, err := box.Kill(context.Background())
-	if err != nil || ok {
-		t.Fatalf("Kill = %v, %v", ok, err)
-	}
-	if a.calls[len(a.calls)-1] != "DELETE /v2/harness-runtime/configs/cfg-1" {
-		t.Errorf("calls = %v", a.calls)
-	}
-}
-
-func TestKillKeepsAConfigAnotherSessionStillUses(t *testing.T) {
-	a, box := newAgent(t)
-	a.handlers["DELETE "+sessions+"/s-1"] = reply(204, "")
-	a.handlers["DELETE /v2/harness-runtime/configs/cfg-1"] = reply(409, `{"id":"conflict","message":"in use"}`)
+	a.handlers["DELETE "+sandboxes+"/sb-1"] = reply(204, "")
 	if ok, err := box.Kill(context.Background()); err != nil || !ok {
-		t.Errorf("Kill = %v, %v", ok, err)
+		t.Fatalf("Kill = %v, %v", ok, err)
+	}
+	if strings.Join(a.calls, ",") != "POST "+sandboxes+",DELETE "+sandboxes+"/sb-1" {
+		t.Errorf("calls = %v", a.calls)
+	}
+}
+
+func TestKillOfAGoneSandboxIsFalse(t *testing.T) {
+	a, box := newAgent(t)
+	a.handlers["DELETE "+sandboxes+"/sb-1"] = reply(404, `{"id":"not_found","message":"sandbox not found"}`)
+	if ok, err := box.Kill(context.Background()); err != nil || ok {
+		t.Fatalf("Kill = %v, %v", ok, err)
 	}
 }
 
@@ -359,18 +322,18 @@ func TestDeleteRefusesPurgeHistory(t *testing.T) {
 	}
 }
 
-func TestGetSessionAndListSessions(t *testing.T) {
+func TestGetSessionBuildsTheBoxFromTheSandboxAndListSessionsUsesTheHarness(t *testing.T) {
 	a, c := newAPI(t)
-	a.handlers["GET "+sessions+"/s-1"] = reply(200, readySession())
-	a.handlers["GET "+sessions] = func(w http.ResponseWriter, r *http.Request) {
+	a.handlers["GET "+sandboxes+"/sb-1"] = reply(200, agentCreated(godo.SandboxStateRunning))
+	a.handlers["GET /v2/harness-runtime/sessions"] = func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("status") != "SESSION_STATUS_READY" || r.URL.Query().Get("page_size") != "5" {
 			t.Errorf("query = %v", r.URL.Query())
 		}
-		reply(200, `{"sessions":[{"session_id":"s-1","sandbox_id":"sb-1"},{"session_id":"s-2","sandbox_id":"sb-2"}]}`)(w, r)
+		reply(200, `{"sessions":[{"session_id":"s-1","status":"SESSION_STATUS_READY"},{"session_id":"s-2","status":"SESSION_STATUS_PAUSED"}]}`)(w, r)
 	}
 	ctx := context.Background()
-	box, err := c.GetSession(ctx, "s-1")
-	if err != nil || box.SandboxID() != "sb-1" {
+	box, err := c.GetSession(ctx, "sb-1")
+	if err != nil || box.SessionID() != "sb-1" || box.Agent == nil {
 		t.Fatalf("GetSession = %v, %v", box, err)
 	}
 	var ids []string
@@ -378,9 +341,9 @@ func TestGetSessionAndListSessions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ids = append(ids, b.SessionID()+"/"+b.SandboxID())
+		ids = append(ids, b.SessionID()+"/"+string(b.State()))
 	}
-	if strings.Join(ids, ",") != "s-1/sb-1,s-2/sb-2" {
+	if strings.Join(ids, ",") != "s-1/SANDBOX_STATE_RUNNING,s-2/SANDBOX_STATE_PAUSED" {
 		t.Errorf("ids = %v", ids)
 	}
 	if _, err := c.GetSession(ctx, " "); err == nil {

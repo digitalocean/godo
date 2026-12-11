@@ -96,8 +96,7 @@ func TestTriggerChecksTheRequestBeforeSendingIt(t *testing.T) {
 
 func TestBoundTriggerReusesThisSessionAndCanPauseIt(t *testing.T) {
 	a, box := newAgent(t)
-	a.handlers["POST "+sessions+"/s-1/pause"] = reply(204, "")
-	a.handlers["GET "+sessions+"/s-1"] = reply(200, session("s-1", godo.HostedAgentSessionStatusPaused, "sb-1"))
+	a.handlers["POST "+sandboxes+"/sb-1/pause"] = reply(200, agentCreated(godo.SandboxStatePaused))
 	a.handlers["POST "+triggers] = reply(201, triggerReply)
 	_, err := box.Trigger(context.Background(), &sandbox.TriggerParams{
 		Name: "docs-sync", Prompt: "Sync the docs", Cron: "0 * * * *", Pause: true, Output: sandbox.Email("me@example.com"),
@@ -106,10 +105,10 @@ func TestBoundTriggerReusesThisSessionAndCanPauseIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := a.bodies[len(a.bodies)-1]
-	if b["session_mode"] != "reuse" || b["bound_session_id"] != "s-1" || b["session_template"] != nil {
+	if b["session_mode"] != "reuse" || b["bound_session_id"] != "sb-1" || b["session_template"] != nil {
 		t.Errorf("body = %v", b)
 	}
-	if got := a.calls[1]; got != "POST "+sessions+"/s-1/pause" {
+	if got := a.calls[1]; got != "POST "+sandboxes+"/sb-1/pause" {
 		t.Errorf("calls = %v", a.calls)
 	}
 	if _, err := box.Trigger(context.Background(), &sandbox.TriggerParams{Name: "n", Prompt: "p", Cron: "* * * * *", Agent: &sandbox.Agent{Harness: "opencode"}}); err == nil {
@@ -214,9 +213,9 @@ func TestTriggerDeleteAndExecutions(t *testing.T) {
 
 func TestTriggerLookupsHaveNoSecret(t *testing.T) {
 	a, c := newAPI(t)
-	a.handlers["GET "+triggers+"/by-session/s-1"] = reply(200, `{"trigger":{"trigger_id":"t-2","kind":"webhook","name":"pr","status":"paused","webhook":{"webhook_url":"https://hooks.example/t-2"}}}`)
+	a.handlers["GET "+triggers+"/by-session/sb-1"] = reply(200, `{"trigger":{"trigger_id":"t-2","kind":"webhook","name":"pr","status":"paused","webhook":{"webhook_url":"https://hooks.example/t-2"}}}`)
 	a.handlers["GET "+triggers+"/t-2"] = reply(200, `{"trigger":{"trigger_id":"t-2","kind":"webhook","name":"pr","status":"active","webhook":{"webhook_url":"https://hooks.example/t-2"}}}`)
-	tr, err := c.TriggerForSandbox(context.Background(), "s-1")
+	tr, err := c.TriggerForSandbox(context.Background(), "sb-1")
 	if err != nil || tr.ID != "t-2" || tr.Status != godo.HostedAgentTriggerStatusPaused || tr.URL == "" || tr.Secret != "" || tr.Setup() != "" {
 		t.Fatalf("TriggerForSandbox = %+v, %v", tr, err)
 	}
@@ -234,7 +233,7 @@ func TestTriggerLookupsHaveNoSecret(t *testing.T) {
 
 func TestBoundTriggerLookup(t *testing.T) {
 	a, box := newAgent(t)
-	a.handlers["GET "+triggers+"/by-session/s-1"] = reply(404, `{"id":"not_found","message":"no trigger"}`)
+	a.handlers["GET "+triggers+"/by-session/sb-1"] = reply(404, `{"id":"not_found","message":"no trigger"}`)
 	if _, err := box.BoundTrigger(context.Background()); !sandbox.IsNotFound(err) {
 		t.Errorf("BoundTrigger error = %v", err)
 	}

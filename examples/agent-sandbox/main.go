@@ -1,9 +1,12 @@
-// Command agent-sandbox creates an agent session, runs a command in its
-// sandbox through the harness session, and destroys the session.
+// Command agent-sandbox creates a sandbox with an agent in it, runs a command
+// and lists a directory in it through the sandbox API, and deletes the sandbox.
 //
 //	DIGITALOCEAN_ACCESS_TOKEN=... go run ./examples/agent-sandbox
 //
-// Set RUN_PROMPT to also send the agent a prompt (this uses model budget).
+// You should see the sandbox ID (also the session ID), the exec output, a file
+// count, the state after Pause and Resume, the cancel outcome (no_turn), the
+// number of stored events, and the deletion. Set RUN_PROMPT to also send the
+// agent a prompt (this uses model budget).
 package main
 
 import (
@@ -25,8 +28,8 @@ func main() {
 
 	box, err := c.CreateAgent(ctx, &sandbox.AgentParams{
 		Agent: &sandbox.Agent{
-			Harness: "opencode",
-			Model:   "anthropic-claude-sonnet-5.5",
+			Harness: "claude-code",
+			Model:   "anthropic-claude-sonnet-4",
 			Permissions: &sandbox.Permissions{
 				Default: sandbox.Ask,
 				Allow:   []sandbox.ToolRule{sandbox.Tool("file.read"), sandbox.Bash("git *")},
@@ -37,19 +40,47 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	// Kill destroys the session, its sandbox, its saved config and its key.
+	// Kill deletes the sandbox. The sandbox ID is also the agent's session ID.
 	defer box.Kill(ctx)
-	fmt.Println("session", box.SessionID(), "sandbox", box.SandboxID(), box.Status())
+	fmt.Println("sandbox", box.ID(), "session", box.SessionID(), box.State())
 
-	// Exec runs through the harness session, as the user "agent" by default
-	// (ExecOptions.User = "root" runs it as root), so the agent can write what
-	// it creates. Files, Commands and the other sandbox API calls are not
-	// supported on an agent sandbox.
-	res, err := box.Exec.RunShell(ctx, "echo hello from $(whoami)", nil)
+	// An agent sandbox is a bare sandbox too: Exec (with env and stdin), Files,
+	// Commands, snapshots, Pause and Resume all work on it. Exec runs as root.
+	res, err := box.Exec.RunShell(ctx, "echo hello from $(whoami) in $GREETING_PLACE", &sandbox.ExecOptions{
+		EnvVars: map[string]string{"GREETING_PLACE": "an agent sandbox"},
+	})
 	if err != nil {
 		log.Fatal(err)
 	}
 	fmt.Print(res.Stdout)
+
+	entries, err := box.Files.List(ctx, "/", nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("files in /:", len(entries))
+
+	if err := box.Pause(ctx); err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("after Pause:", box.State())
+	if err := box.Resume(ctx); err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("after Resume:", box.State())
+
+	// Cancel with nothing running is a no_turn outcome. History replays the
+	// stored events.
+	cancel, err := box.Agent.Cancel(ctx, "")
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("cancel outcome:", cancel.Outcome)
+	events, err := box.Agent.History(ctx, "")
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("history events:", len(events))
 
 	if prompt := os.Getenv("RUN_PROMPT"); prompt != "" {
 		res, err := box.Agent.Run(ctx, prompt, &sandbox.AgentRunOptions{

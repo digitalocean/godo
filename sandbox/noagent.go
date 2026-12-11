@@ -21,7 +21,7 @@ func (noAgent) Run(context.Context, string, *AgentRunOptions) (*AgentRunResult, 
 	return nil, noAgentErr()
 }
 func (noAgent) Send(context.Context, string) (string, error) { return "", noAgentErr() }
-func (noAgent) Events(context.Context, *godo.HostedAgentSessionStreamOptions) (*godo.HostedAgentSessionStream, error) {
+func (noAgent) Events(context.Context, *godo.SandboxAgentEventsOptions) (*godo.HostedAgentSessionStream, error) {
 	return nil, noAgentErr()
 }
 func (noAgent) History(context.Context, string) ([]godo.HostedAgentEvent, error) {
@@ -34,9 +34,10 @@ func (noAgent) Approve(context.Context, string, string) error { return noAgentEr
 func (noAgent) Reject(context.Context, string, string) error  { return noAgentErr() }
 func (noAgent) Defer(context.Context, string, string) error   { return noAgentErr() }
 func (noAgent) Detach() error                                 { return noAgentErr() }
-func (noAgent) Checkpoint(context.Context, string) (*godo.HostedAgentCheckpoint, error) {
+func (noAgent) Cancel(context.Context, string) (*godo.SandboxAgentCancelResponse, error) {
 	return nil, noAgentErr()
 }
+func (noAgent) Checkpoint(context.Context, string) (*Snapshot, error) { return nil, noAgentErr() }
 func (noAgent) Fork(context.Context, string, int) ([]*AgentSandbox, error) {
 	return nil, noAgentErr()
 }
