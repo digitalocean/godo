@@ -180,4 +180,36 @@ func TestSandboxes_ErrorsAndValidation(t *testing.T) {
 	if _, err := client.Sandboxes.Delete(ctx, ""); err == nil {
 		t.Error("Sandboxes.Delete with an empty id returned no error")
 	}
+	if _, _, err := client.Sandboxes.Update(ctx, "", &SandboxUpdateRequest{}); err == nil {
+		t.Error("Sandboxes.Update with an empty id returned no error")
+	}
+	if _, _, err := client.Sandboxes.Update(ctx, "sb-1", nil); err == nil {
+		t.Error("Sandboxes.Update with a nil request returned no error")
+	}
+}
+
+func TestSandboxes_Update(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/sandboxes/sb-1", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPatch)
+		var body SandboxUpdateRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decode body: %v", err)
+		}
+		if body.MaxTimeoutSeconds == nil || *body.MaxTimeoutSeconds != 3600 {
+			t.Fatalf("expected max_timeout_seconds=3600, got %+v", body)
+		}
+		fmt.Fprint(w, `{"sandbox":{"sandbox_id":"sb-1","state":"SANDBOX_STATE_RUNNING","max_timeout_seconds":3600,"expires_at":"2026-12-11T13:00:00Z"}}`)
+	})
+
+	secs := int32(3600)
+	sb, _, err := client.Sandboxes.Update(ctx, "sb-1", &SandboxUpdateRequest{MaxTimeoutSeconds: &secs})
+	if err != nil {
+		t.Fatalf("Sandboxes.Update returned error: %v", err)
+	}
+	if sb.MaxTimeoutSeconds != 3600 || sb.ExpiresAt == nil {
+		t.Fatalf("unexpected sandbox: %+v", sb)
+	}
 }
