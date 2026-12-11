@@ -83,6 +83,16 @@ func (s *Sandbox) Pause(ctx context.Context) error {
 	return nil
 }
 
+// Update updates mutable settings on a running or paused durable sandbox.
+func (s *Sandbox) Update(ctx context.Context, req *godo.SandboxUpdateRequest) error {
+	info, _, err := s.client.API.Sandboxes.Update(ctx, s.Info.ID, req)
+	if err != nil {
+		return err
+	}
+	s.Info = *info
+	return nil
+}
+
 // Rollback restores the sandbox to one of its own COMPLETE snapshots. It keeps
 // its ID and is running when this returns. Running commands end and in-flight
 // file transfers are cancelled. A sandbox with a workspace cannot be rolled back.
