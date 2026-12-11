@@ -163,6 +163,10 @@ type Sandbox struct {
 	// ExpiresAt is when the sandbox will be deleted, running or paused. Present
 	// only while running or paused and MaxTimeoutSeconds is set.
 	ExpiresAt *Timestamp `json:"expires_at,omitempty"`
+	// Agent is the managed coding agent, set when the sandbox was created with
+	// one and nil for a bare sandbox. It is read-only. Secrets and RuntimeConfig
+	// are never returned, so they are always empty here.
+	Agent *SandboxAgent `json:"agent,omitempty"`
 }
 
 // SandboxCreateRequest represents a request to create a sandbox.

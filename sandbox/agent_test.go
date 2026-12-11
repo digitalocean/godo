@@ -322,15 +322,90 @@ func TestDeleteRefusesPurgeHistory(t *testing.T) {
 	}
 }
 
-func TestGetSessionBuildsTheBoxFromTheSandbox(t *testing.T) {
+const agentField = `"agent":{"harness":"claude-code","model":"m1","permissions":{"default":"ask"}}`
+
+func withAgentRec(id string) string {
+	r := raw(id, godo.SandboxStateRunning)
+	return `{"sandbox":` + r[:len(r)-1] + `,` + agentField + `}}`
+}
+
+func TestGetWithAgentBuildsAgentSandboxWithNoExtraRequest(t *testing.T) {
+	a, c := newAPI(t)
+	a.handlers["GET "+sandboxes+"/sb-1"] = reply(200, withAgentRec("sb-1"))
+	sb, err := c.Get(context.Background(), "sb-1")
+	if err != nil || !sb.HasAgent() || sb.Info.Agent.Harness != "claude-code" || sb.Info.Agent.Model != "m1" ||
+		sb.Info.Agent.Permissions == nil || len(sb.Info.Agent.Secrets) != 0 {
+		t.Fatalf("Get = %+v, %v", sb.Info, err)
+	}
+	box, ok := sb.AsAgent()
+	if !ok || box.Agent == nil || box.SessionID() != "sb-1" || box.Sandbox != sb {
+		t.Fatalf("AsAgent = %v, %v", box, ok)
+	}
+	if len(a.calls) != 1 {
+		t.Errorf("calls = %v", a.calls)
+	}
+}
+
+func TestGetWithoutAgentIsBare(t *testing.T) {
 	a, c := newAPI(t)
 	a.handlers["GET "+sandboxes+"/sb-1"] = reply(200, agentCreated(godo.SandboxStateRunning))
 	ctx := context.Background()
-	box, err := c.GetSession(ctx, "sb-1")
-	if err != nil || box.SessionID() != "sb-1" || box.Agent == nil {
-		t.Fatalf("GetSession = %v, %v", box, err)
+	sb, err := c.Get(ctx, "sb-1")
+	if err != nil || sb.HasAgent() {
+		t.Fatalf("Get = %+v, %v", sb, err)
 	}
-	if _, err := c.GetSession(ctx, " "); err == nil {
-		t.Error("blank session id accepted")
+	if box, ok := sb.AsAgent(); ok || box != nil {
+		t.Errorf("AsAgent = %v, %v", box, ok)
+	}
+	if _, err := sb.Agent.Send(ctx, "hi"); !sandbox.IsUnsupported(err) {
+		t.Errorf("bare Agent.Send err = %v", err)
+	}
+	if len(a.calls) != 1 {
+		t.Errorf("calls = %v", a.calls)
+	}
+}
+
+func TestListMixesAgentAndBare(t *testing.T) {
+	a, c := newAPI(t)
+	bare := raw("sb-1", godo.SandboxStateRunning)
+	agent := withAgentRec("sb-2")
+	agent = agent[len(`{"sandbox":`) : len(agent)-1]
+	a.handlers["GET "+sandboxes] = reply(200, `{"sandboxes":[`+bare+`,`+agent+`]}`)
+	items, err := c.List(nil).NextItems(context.Background())
+	if err != nil || len(items) != 2 {
+		t.Fatal(items, err)
+	}
+	if items[0].HasAgent() || !items[1].HasAgent() {
+		t.Errorf("HasAgent = %v, %v", items[0].HasAgent(), items[1].HasAgent())
+	}
+	if box, ok := items[1].AsAgent(); !ok || box.SandboxID() != "sb-2" {
+		t.Errorf("AsAgent = %v, %v", box, ok)
+	}
+	if len(a.calls) != 1 {
+		t.Errorf("calls = %v", a.calls)
+	}
+}
+
+func TestConnectWithAndWithoutAgent(t *testing.T) {
+	a, c := newAPI(t)
+	a.handlers["GET "+sandboxes+"/sb-1"] = reply(200, withAgentRec("sb-1"))
+	a.handlers["GET "+sandboxes+"/sb-2"] = reply(200, `{"sandbox":`+raw("sb-2", godo.SandboxStateRunning)+`}`)
+	ctx := context.Background()
+	sb, err := c.Connect(ctx, "sb-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := sb.AsAgent(); !ok {
+		t.Error("connect with agent: AsAgent false")
+	}
+	sb, err = c.Connect(ctx, "sb-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := sb.AsAgent(); ok {
+		t.Error("connect bare: AsAgent true")
+	}
+	if len(a.calls) != 2 {
+		t.Errorf("calls = %v", a.calls)
 	}
 }

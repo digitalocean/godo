@@ -262,7 +262,8 @@ func (c *Client) Create(ctx context.Context, params *CreateParams) (*Sandbox, er
 	return newSandbox(c, *info), nil
 }
 
-// Get fetches a sandbox by ID.
+// Get fetches a sandbox by ID. When sb.HasAgent() is true, sb.AsAgent() gives
+// the AgentSandbox, built from the same response with no further request.
 func (c *Client) Get(ctx context.Context, id string) (*Sandbox, error) {
 	info, _, err := c.API.Sandboxes.Get(ctx, id)
 	if err != nil {
@@ -277,7 +278,8 @@ func (c *Client) Files(sandboxID string) *Files {
 	return &Files{client: c, sandboxID: sandboxID}
 }
 
-// Connect fetches a sandbox by ID and resumes it if it is paused.
+// Connect fetches a sandbox by ID and resumes it if it is paused. Like Get, it
+// returns a *Sandbox: use AsAgent when HasAgent is true.
 func (c *Client) Connect(ctx context.Context, id string) (*Sandbox, error) {
 	sb, err := c.Get(ctx, id)
 	if err != nil {
