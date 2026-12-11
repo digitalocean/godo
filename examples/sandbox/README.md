@@ -50,6 +50,7 @@ Run each from the repository root, for example `go run ./examples/sandbox/01-hel
 | [`23-workspace`](23-workspace/main.go) | `WorkspaceID`: a persistent workspace that keeps files across sandboxes |
 | [`24-large-files`](24-large-files/main.go) | `Upload` and `Download` of a large file with progress, checked by SHA-256 |
 | [`25-preview-url`](25-preview-url/main.go) | `IngressPorts` + `GetPreviewURL`: an HTTPS URL for a guest port (needs a team token) |
+| [`26-idempotency`](26-idempotency/main.go) | `IdempotencyKey` and `WithIdempotencyKey`: a retried create or fork returns the first result; a different body with the same key fails with 422 |
 
 Every program that creates something deletes it at the end with `defer`. Each program is one `main` function with no helpers. A failed call is a plain `panic(err)`: panic runs the deferred cleanups, so sandboxes and snapshots are still deleted, and the error text of an API error already includes the request id. `09-errors` shows how to unwrap `*godo.ErrorResponse` to read the status and `RequestID` yourself.
 
@@ -325,6 +326,16 @@ fmt.Println(preview.URL(), preview.State())
 ```
 
 `IngressPorts` names the guest ports the sandbox may publish (omit it for the defaults 8642, 8080, 9090, 8000, 9000). `GetPreviewURL` publishes on the first call and returns the same hostname afterwards. Call `WaitUntilReady` before relying on it. Bind your app to `0.0.0.0` on that port. Requests to the URL need a DigitalOcean token with access to the sandbox as a Bearer header; it is not an anonymous link. The example starts a tiny HTTP server, waits for the URL, checks the second call matches, and fetches with the team token.
+
+## 26. Idempotency key
+
+```go
+sb, _ := c.Create(ctx, &sandbox.CreateParams{IdempotencyKey: "order-1234"})
+same, _ := c.Create(ctx, &sandbox.CreateParams{IdempotencyKey: "order-1234"}) // same sandbox
+forks, _ := sb.Fork(sandbox.WithIdempotencyKey(ctx, "fork-1234"), 1)
+```
+
+`Create` and `CreateWorkspace` send a new random key on every call, so a retry inside one call is already safe. Set `IdempotencyKey` to make a retry safe across calls or processes. Within 24 hours the same key and params return the first result; the same key with different params fails with 422 (`idempotency_key_reused`, which `sandbox.IsInvalidRequest` reports). `Fork` and `Rollback` send no key unless the context comes from `sandbox.WithIdempotencyKey`, because a replayed fork returns the earlier forks instead of starting new ones. The example creates twice with one key, reuses the key with a different body, forks twice with one key and prints what it saw.
 
 ## Known limits
 
