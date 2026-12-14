@@ -1093,6 +1093,23 @@ func (a *AppIngressSpecRuleStringMatch) GetPrefix() string {
 	return *a.Prefix
 }
 
+
+// GetLogs returns the Logs field.
+func (a *AppInsightsSpec) GetLogs() *AppInsightsSpecSignal {
+	if a == nil {
+		return nil
+	}
+	return a.Logs
+}
+
+// GetEnabled returns the Enabled field.
+func (a *AppInsightsSpecSignal) GetEnabled() bool {
+	if a == nil {
+		return false
+	}
+	return a.Enabled
+}
+
 // GetComponentName returns the ComponentName field.
 func (a *AppInstance) GetComponentName() string {
 	if a == nil {
@@ -1323,6 +1340,15 @@ func (a *AppJobSpec) GetImage() *ImageSourceSpec {
 		return nil
 	}
 	return a.Image
+}
+
+
+// GetInsights returns the Insights field.
+func (a *AppJobSpec) GetInsights() *AppInsightsSpec {
+	if a == nil {
+		return nil
+	}
+	return a.Insights
 }
 
 // GetInstanceCount returns the InstanceCount field.
@@ -1907,6 +1933,15 @@ func (a *AppServiceSpec) GetInactivitySleep() *AppServiceSpecInactivitySleep {
 		return nil
 	}
 	return a.InactivitySleep
+}
+
+
+// GetInsights returns the Insights field.
+func (a *AppServiceSpec) GetInsights() *AppInsightsSpec {
+	if a == nil {
+		return nil
+	}
+	return a.Insights
 }
 
 // GetInstanceCount returns the InstanceCount field.
@@ -2579,6 +2614,15 @@ func (a *AppWorkerSpec) GetImage() *ImageSourceSpec {
 		return nil
 	}
 	return a.Image
+}
+
+
+// GetInsights returns the Insights field.
+func (a *AppWorkerSpec) GetInsights() *AppInsightsSpec {
+	if a == nil {
+		return nil
+	}
+	return a.Insights
 }
 
 // GetInstanceCount returns the InstanceCount field.

@@ -964,6 +964,21 @@ func TestAppIngressSpecRuleStringMatch_GetPrefix(tt *testing.T) {
 	a.GetPrefix()
 }
 
+
+func TestAppInsightsSpec_GetLogs(tt *testing.T) {
+	a := &AppInsightsSpec{}
+	a.GetLogs()
+	a = nil
+	a.GetLogs()
+}
+
+func TestAppInsightsSpecSignal_GetEnabled(tt *testing.T) {
+	a := &AppInsightsSpecSignal{}
+	a.GetEnabled()
+	a = nil
+	a.GetEnabled()
+}
+
 func TestAppInstance_GetComponentName(tt *testing.T) {
 	a := &AppInstance{}
 	a.GetComponentName()
@@ -1165,6 +1180,14 @@ func TestAppJobSpec_GetImage(tt *testing.T) {
 	a.GetImage()
 	a = nil
 	a.GetImage()
+}
+
+
+func TestAppJobSpec_GetInsights(tt *testing.T) {
+	a := &AppJobSpec{}
+	a.GetInsights()
+	a = nil
+	a.GetInsights()
 }
 
 func TestAppJobSpec_GetInstanceCount(tt *testing.T) {
@@ -1676,6 +1699,14 @@ func TestAppServiceSpec_GetInactivitySleep(tt *testing.T) {
 	a.GetInactivitySleep()
 	a = nil
 	a.GetInactivitySleep()
+}
+
+
+func TestAppServiceSpec_GetInsights(tt *testing.T) {
+	a := &AppServiceSpec{}
+	a.GetInsights()
+	a = nil
+	a.GetInsights()
 }
 
 func TestAppServiceSpec_GetInstanceCount(tt *testing.T) {
@@ -2264,6 +2295,14 @@ func TestAppWorkerSpec_GetImage(tt *testing.T) {
 	a.GetImage()
 	a = nil
 	a.GetImage()
+}
+
+
+func TestAppWorkerSpec_GetInsights(tt *testing.T) {
+	a := &AppWorkerSpec{}
+	a.GetInsights()
+	a = nil
+	a.GetInsights()
 }
 
 func TestAppWorkerSpec_GetInstanceCount(tt *testing.T) {
