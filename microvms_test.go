@@ -1193,13 +1193,85 @@ func TestMicroVMs_CreateCheckpoint_EmptyID(t *testing.T) {
 	}
 }
 
+func TestMicroVMs_CreateCheckpointFromImage(t *testing.T) {
+	setup()
+	defer teardown()
+
+	createRequest := &MicroVMCheckpointFromImageCreateRequest{
+		Name: "app-v1",
+		Source: &MicroVMCheckpointImageSource{
+			OCIRef:             "registry.example.com/app:v1",
+			RegistryCredential: &MicroVMRegistryCredential{Username: "robot", Password: "registry-token"},
+		},
+		Region: "nyc3",
+		Size:   &MicroVMSizeRequest{CPU: 2, Memory: 4096},
+	}
+
+	mux.HandleFunc("/v2/microvms/checkpoints", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPost)
+
+		expected := map[string]interface{}{
+			"name": "app-v1",
+			"source": map[string]interface{}{
+				"oci_ref":             "registry.example.com/app:v1",
+				"registry_credential": map[string]interface{}{"username": "robot", "password": "registry-token"},
+			},
+			"region": "nyc3",
+			"size":   map[string]interface{}{"cpu": float64(2), "memory": float64(4096)},
+		}
+
+		var got map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		if !reflect.DeepEqual(got, expected) {
+			t.Errorf("CreateCheckpointFromImage body\n got=%#v\nwant=%#v", got, expected)
+		}
+
+		w.WriteHeader(http.StatusAccepted)
+		fmt.Fprint(w, `{"checkpoint": {"id": "chk-2", "name": "app-v1", "oci_ref": "registry.example.com/app:v1", "region": "nyc3", "status": "CHECKPOINT_CREATING"}}`)
+	})
+
+	checkpoint, _, err := client.MicroVMs.CreateCheckpointFromImage(ctx, createRequest)
+	if err != nil {
+		t.Fatalf("MicroVMs.CreateCheckpointFromImage returned error: %v", err)
+	}
+	expected := &MicroVMCheckpoint{
+		ID:     "chk-2",
+		Name:   "app-v1",
+		OCIRef: "registry.example.com/app:v1",
+		Region: "nyc3",
+		Status: MicroVMCheckpointStatusCreating,
+	}
+	if !reflect.DeepEqual(checkpoint, expected) {
+		t.Errorf("MicroVMs.CreateCheckpointFromImage returned %+v, expected %+v", checkpoint, expected)
+	}
+
+	if s := createRequest.String(); strings.Contains(s, "registry-token") || !strings.Contains(s, `Username:"robot"`) {
+		t.Errorf("String() must show the user name and hide the password, got %s", s)
+	}
+	if createRequest.Source.RegistryCredential.Password != "registry-token" {
+		t.Error("String() must not change the request")
+	}
+}
+
+func TestMicroVMs_CreateCheckpointFromImage_NilRequest(t *testing.T) {
+	_, _, err := (&MicroVMsServiceOp{}).CreateCheckpointFromImage(ctx, nil)
+	if err == nil {
+		t.Fatal("expected error for nil request")
+	}
+	if _, ok := err.(*ArgError); !ok {
+		t.Errorf("expected *ArgError, got %T: %v", err, err)
+	}
+}
+
 func TestMicroVMs_GetCheckpoint(t *testing.T) {
 	setup()
 	defer teardown()
 
 	mux.HandleFunc("/v2/microvms/checkpoints/chk-1", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodGet)
-		fmt.Fprint(w, `{"checkpoint": {"id": "chk-1", "status": "CHECKPOINT_AVAILABLE", "region": "nyc3"}}`)
+		fmt.Fprint(w, `{"checkpoint": {"id": "chk-1", "oci_ref": "registry.example.com/app:v1", "status": "CHECKPOINT_FAILED", "region": "nyc3", "failure_reason": "image pull failed"}}`)
 	})
 
 	checkpoint, _, err := client.MicroVMs.GetCheckpoint(ctx, "chk-1")
@@ -1207,9 +1279,11 @@ func TestMicroVMs_GetCheckpoint(t *testing.T) {
 		t.Fatalf("MicroVMs.GetCheckpoint returned error: %v", err)
 	}
 	expected := &MicroVMCheckpoint{
-		ID:     "chk-1",
-		Status: MicroVMCheckpointStatusAvailable,
-		Region: "nyc3",
+		ID:            "chk-1",
+		OCIRef:        "registry.example.com/app:v1",
+		Status:        MicroVMCheckpointStatusFailed,
+		Region:        "nyc3",
+		FailureReason: "image pull failed",
 	}
 	if !reflect.DeepEqual(checkpoint, expected) {
 		t.Errorf("MicroVMs.GetCheckpoint returned %+v, expected %+v", checkpoint, expected)
