@@ -19,6 +19,8 @@ const (
 	microVMBasePath            = "v2/microvms"
 	microVMCheckpointsBasePath = "v2/microvms/checkpoints"
 	microVMOptionsPath         = "v2/microvms/options"
+	microVMImagesBasePath      = "v2/microvms/microvm_images"
+	microVMImageCategoriesPath = "v2/microvms/microvm_image_categories"
 )
 
 // MicroVMState represents the lifecycle state of a MicroVM.
@@ -108,6 +110,10 @@ type MicroVMsService interface {
 	DeleteCheckpoint(ctx context.Context, id string) (*Response, error)
 
 	GetCreateOptions(ctx context.Context) (*MicroVMCreateOptions, *Response, error)
+
+	ListImageCategories(ctx context.Context) ([]MicroVMImageCategory, *Response, error)
+	ListImages(ctx context.Context, opt *ListMicroVMImagesOptions) ([]MicroVMImage, *Response, error)
+	GetImage(ctx context.Context, slug string, opt *GetMicroVMImageOptions) (*MicroVMImage, *Response, error)
 
 	Exec(ctx context.Context, id string, execRequest *MicroVMExecRequest) (*MicroVMExecResult, *Response, error)
 	ConsoleURL(id string, opt *MicroVMConsoleOptions) (string, error)
@@ -373,6 +379,113 @@ type ListMicroVMCheckpointsOptions struct {
 	MicroVMID string `url:"microvm_id,omitempty"`
 }
 
+// MicroVMImageCategory is a group of the MicroVM image catalog.
+type MicroVMImageCategory struct {
+	Slug        string `json:"slug"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+// MicroVMImage is an image that DigitalOcean builds and maintains. Version
+// is the newest published version. Versions is set only by GetImage.
+type MicroVMImage struct {
+	Slug        string                 `json:"slug"`
+	Arch        string                 `json:"arch"`
+	Version     string                 `json:"version"`
+	PublishedAt string                 `json:"published_at,omitempty"`
+	Versions    []MicroVMImageVersion  `json:"versions,omitempty"`
+	Details     MicroVMImageDetails    `json:"details"`
+	Create      MicroVMImageCreateInfo `json:"create"`
+}
+
+// MicroVMImageVersion is a version of an image that a create can pin.
+// Changelog is free-form JSON and is empty when the version has none.
+type MicroVMImageVersion struct {
+	Version     string          `json:"version"`
+	PublishedAt string          `json:"published_at,omitempty"`
+	Changelog   json.RawMessage `json:"changelog,omitempty"`
+}
+
+// MicroVMImageDetails describes what an image is. The fields are for display.
+type MicroVMImageDetails struct {
+	Name           string                `json:"name"`
+	Tagline        string                `json:"tagline,omitempty"`
+	Description    string                `json:"description,omitempty"`
+	Category       string                `json:"category"`
+	Upstream       *MicroVMImageUpstream `json:"upstream,omitempty"`
+	Ports          []MicroVMImagePort    `json:"ports,omitempty"`
+	DefaultCommand string                `json:"default_command,omitempty"`
+	Env            []MicroVMImageEnvVar  `json:"env,omitempty"`
+	DocsURL        string                `json:"docs_url,omitempty"`
+	IconURL        string                `json:"icon_url,omitempty"`
+}
+
+// MicroVMImageUpstream is the upstream project of an image. License is an
+// SPDX identifier.
+type MicroVMImageUpstream struct {
+	Project string `json:"project,omitempty"`
+	URL     string `json:"url,omitempty"`
+	License string `json:"license,omitempty"`
+}
+
+// MicroVMImagePort is a port that an image listens on.
+type MicroVMImagePort struct {
+	Port        int    `json:"port"`
+	Protocol    string `json:"protocol"`
+	Description string `json:"description,omitempty"`
+}
+
+// MicroVMImageEnvVar is an environment variable that a create can set. The
+// API lists the name and meaning, never a value.
+type MicroVMImageEnvVar struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+// MicroVMImageCreateInfo is what a create from an image uses and must meet.
+type MicroVMImageCreateInfo struct {
+	Defaults     MicroVMImageCreateDefaults     `json:"defaults"`
+	Requirements MicroVMImageCreateRequirements `json:"requirements"`
+}
+
+// MicroVMImageCreateDefaults holds the values a create uses when the request
+// leaves the field out. Each field has the format of the same key on
+// MicroVMCreateRequest.
+type MicroVMImageCreateDefaults struct {
+	Size         *MicroVMSizeRequest  `json:"size,omitempty"`
+	HTTPPort     int                  `json:"http_port,omitempty"`
+	HTTPProtocol string               `json:"http_protocol,omitempty"`
+	Ports        []int                `json:"ports,omitempty"`
+	EgressPolicy *MicroVMEgressPolicy `json:"egress_policy,omitempty"`
+}
+
+// MicroVMImageCreateRequirements holds the rules a create from an image must
+// meet. Privileged is true when the image needs the privileged profile.
+type MicroVMImageCreateRequirements struct {
+	MinSize     *MicroVMSize              `json:"min_size,omitempty"`
+	Regions     []string                  `json:"regions,omitempty"`
+	RequiredEnv []MicroVMImageRequiredEnv `json:"required_env,omitempty"`
+	Privileged  bool                      `json:"privileged"`
+}
+
+// MicroVMImageRequiredEnv is an environment variable that a create must send.
+type MicroVMImageRequiredEnv struct {
+	Name string `json:"name"`
+}
+
+// ListMicroVMImagesOptions are the optional parameters for listing images.
+// Category is a slug from ListImageCategories. Arch defaults to x86_64.
+type ListMicroVMImagesOptions struct {
+	ListOptions
+	Category string `url:"category,omitempty"`
+	Arch     string `url:"arch,omitempty"`
+}
+
+// GetMicroVMImageOptions are the optional parameters for retrieving an image.
+type GetMicroVMImageOptions struct {
+	Arch string `url:"arch,omitempty"`
+}
+
 // MicroVMCreateOptions is the response from GET /v2/microvms/options.
 type MicroVMCreateOptions struct {
 	DefaultRegion string                 `json:"default_region,omitempty"`
@@ -545,6 +658,11 @@ func (m MicroVM) URN() string {
 	return ToURN("MicroVM", m.ID)
 }
 
+// String returns a human-readable description of a MicroVMImage.
+func (i MicroVMImage) String() string {
+	return Stringify(i)
+}
+
 // String returns a human-readable description of a MicroVMCheckpoint.
 func (c MicroVMCheckpoint) String() string {
 	return Stringify(c)
@@ -601,6 +719,20 @@ type microVMCheckpointsRoot struct {
 	Checkpoints []MicroVMCheckpoint `json:"checkpoints"`
 	Links       *Links              `json:"links"`
 	Meta        *Meta               `json:"meta"`
+}
+
+type microVMImageCategoriesRoot struct {
+	Categories []MicroVMImageCategory `json:"categories"`
+}
+
+type microVMImageRoot struct {
+	MicroVMImage *MicroVMImage `json:"microvm_image"`
+}
+
+type microVMImagesRoot struct {
+	MicroVMImages []MicroVMImage `json:"microvm_images"`
+	Links         *Links         `json:"links"`
+	Meta          *Meta          `json:"meta"`
 }
 
 // ListMicroVMsOptions filters GET /v2/microvms. Pagination lives on the
@@ -1084,6 +1216,79 @@ func (s *MicroVMsServiceOp) GetCreateOptions(ctx context.Context) (*MicroVMCreat
 	}
 
 	return opts, resp, nil
+}
+
+// ListImageCategories lists the categories that group the MicroVM image
+// catalog, in listing order.
+func (s *MicroVMsServiceOp) ListImageCategories(ctx context.Context) ([]MicroVMImageCategory, *Response, error) {
+	req, err := s.client.NewRequest(ctx, http.MethodGet, microVMImageCategoriesPath, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	root := new(microVMImageCategoriesRoot)
+	resp, err := s.client.Do(ctx, req, root)
+	if err != nil {
+		return nil, resp, err
+	}
+
+	return root.Categories, resp, nil
+}
+
+// ListImages lists the MicroVM images that DigitalOcean builds and maintains.
+// Each item is the newest published version of one image. The catalog is the
+// same for every team.
+func (s *MicroVMsServiceOp) ListImages(ctx context.Context, opt *ListMicroVMImagesOptions) ([]MicroVMImage, *Response, error) {
+	path, err := addOptions(microVMImagesBasePath, opt)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	req, err := s.client.NewRequest(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	root := new(microVMImagesRoot)
+	resp, err := s.client.Do(ctx, req, root)
+	if err != nil {
+		return nil, resp, err
+	}
+	if l := root.Links; l != nil {
+		resp.Links = l
+	}
+	if m := root.Meta; m != nil {
+		resp.Meta = m
+	}
+
+	return root.MicroVMImages, resp, nil
+}
+
+// GetImage retrieves a MicroVM image by its slug. The result carries the
+// versions that a create can pin.
+func (s *MicroVMsServiceOp) GetImage(ctx context.Context, slug string, opt *GetMicroVMImageOptions) (*MicroVMImage, *Response, error) {
+	if slug == "" {
+		return nil, nil, NewArgError("slug", "cannot be empty")
+	}
+
+	path := fmt.Sprintf("%s/%s", microVMImagesBasePath, url.PathEscape(slug))
+	path, err := addOptions(path, opt)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	req, err := s.client.NewRequest(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	root := new(microVMImageRoot)
+	resp, err := s.client.Do(ctx, req, root)
+	if err != nil {
+		return nil, resp, err
+	}
+
+	return root.MicroVMImage, resp, nil
 }
 
 // Exec runs a one-shot, non-PTY command in the MicroVM's workload container

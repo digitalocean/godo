@@ -1815,3 +1815,218 @@ func TestMicroVMs_DownloadFile_APIError(t *testing.T) {
 		}
 	}
 }
+
+func TestMicroVMs_ListImageCategories(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/microvms/microvm_image_categories", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodGet)
+		fmt.Fprint(w, `{"categories": [{"slug": "databases", "name": "Databases", "description": "Data stores."}]}`)
+	})
+
+	categories, _, err := client.MicroVMs.ListImageCategories(ctx)
+	if err != nil {
+		t.Fatalf("MicroVMs.ListImageCategories returned error: %v", err)
+	}
+
+	expected := []MicroVMImageCategory{{Slug: "databases", Name: "Databases", Description: "Data stores."}}
+	if !reflect.DeepEqual(categories, expected) {
+		t.Errorf("MicroVMs.ListImageCategories returned %+v, expected %+v", categories, expected)
+	}
+}
+
+func TestMicroVMs_ListImages(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/microvms/microvm_images", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodGet)
+		q := r.URL.Query()
+		for k, want := range map[string]string{"category": "databases", "arch": "x86_64", "page": "2", "per_page": "10"} {
+			if got := q.Get(k); got != want {
+				t.Errorf("%s query = %q, expected %q", k, got, want)
+			}
+		}
+		fmt.Fprint(w, `{
+			"microvm_images": [{
+				"slug": "postgres-17",
+				"arch": "x86_64",
+				"version": "17.4-r3",
+				"published_at": "2026-12-01T10:00:00Z",
+				"details": {
+					"name": "PostgreSQL 17",
+					"category": "databases",
+					"upstream": {"project": "PostgreSQL", "license": "PostgreSQL"},
+					"ports": [{"port": 5432, "protocol": "tcp"}],
+					"env": [{"name": "POSTGRES_PASSWORD", "description": "Superuser password"}]
+				},
+				"create": {
+					"defaults": {
+						"size": {"cpu": 2, "memory": 4096},
+						"http_port": 8080,
+						"http_protocol": "http2",
+						"ports": [5432],
+						"egress_policy": {"default_action": "deny", "rules": [{"domain": "api.example.com"}]}
+					},
+					"requirements": {
+						"min_size": {"cpu": 1, "memory": 2048, "disk": 50},
+						"regions": ["nyc1", "mkc1"],
+						"required_env": [{"name": "POSTGRES_PASSWORD"}],
+						"privileged": true
+					}
+				}
+			}],
+			"links": {"pages": {"next": "https://api.digitalocean.com/v2/microvms/microvm_images?page=3"}},
+			"meta": {"total": 21}
+		}`)
+	})
+
+	images, resp, err := client.MicroVMs.ListImages(ctx, &ListMicroVMImagesOptions{
+		ListOptions: ListOptions{Page: 2, PerPage: 10},
+		Category:    "databases",
+		Arch:        "x86_64",
+	})
+	if err != nil {
+		t.Fatalf("MicroVMs.ListImages returned error: %v", err)
+	}
+
+	expected := []MicroVMImage{{
+		Slug:        "postgres-17",
+		Arch:        "x86_64",
+		Version:     "17.4-r3",
+		PublishedAt: "2026-12-01T10:00:00Z",
+		Details: MicroVMImageDetails{
+			Name:     "PostgreSQL 17",
+			Category: "databases",
+			Upstream: &MicroVMImageUpstream{Project: "PostgreSQL", License: "PostgreSQL"},
+			Ports:    []MicroVMImagePort{{Port: 5432, Protocol: "tcp"}},
+			Env:      []MicroVMImageEnvVar{{Name: "POSTGRES_PASSWORD", Description: "Superuser password"}},
+		},
+		Create: MicroVMImageCreateInfo{
+			Defaults: MicroVMImageCreateDefaults{
+				Size:         &MicroVMSizeRequest{CPU: 2, Memory: 4096},
+				HTTPPort:     8080,
+				HTTPProtocol: "http2",
+				Ports:        []int{5432},
+				EgressPolicy: &MicroVMEgressPolicy{
+					DefaultAction: "deny",
+					Rules:         []MicroVMEgressRule{{Domain: "api.example.com"}},
+				},
+			},
+			Requirements: MicroVMImageCreateRequirements{
+				MinSize:     &MicroVMSize{CPU: 1, Memory: 2048, Disk: 50},
+				Regions:     []string{"nyc1", "mkc1"},
+				RequiredEnv: []MicroVMImageRequiredEnv{{Name: "POSTGRES_PASSWORD"}},
+				Privileged:  true,
+			},
+		},
+	}}
+	if !reflect.DeepEqual(images, expected) {
+		t.Errorf("MicroVMs.ListImages returned %+v, expected %+v", images, expected)
+	}
+
+	if resp.Meta == nil || resp.Meta.Total != 21 {
+		t.Errorf("MicroVMs.ListImages Meta not propagated: %+v", resp.Meta)
+	}
+	if resp.Links == nil || resp.Links.Pages == nil || resp.Links.Pages.Next == "" {
+		t.Errorf("MicroVMs.ListImages Links not propagated: %+v", resp.Links)
+	}
+}
+
+func TestMicroVMs_ListImages_NoOptions(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/microvms/microvm_images", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodGet)
+		if r.URL.RawQuery != "" {
+			t.Errorf("unexpected query = %q", r.URL.RawQuery)
+		}
+		fmt.Fprint(w, `{"microvm_images": [], "meta": {"total": 0}}`)
+	})
+
+	images, _, err := client.MicroVMs.ListImages(ctx, nil)
+	if err != nil {
+		t.Fatalf("MicroVMs.ListImages returned error: %v", err)
+	}
+	if len(images) != 0 {
+		t.Errorf("MicroVMs.ListImages returned %+v, expected none", images)
+	}
+}
+
+func TestMicroVMs_GetImage(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/microvms/microvm_images/postgres-17", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodGet)
+		if got, want := r.URL.Query().Get("arch"), "x86_64"; got != want {
+			t.Errorf("arch query = %q, expected %q", got, want)
+		}
+		fmt.Fprint(w, `{
+			"microvm_image": {
+				"slug": "postgres-17",
+				"arch": "x86_64",
+				"version": "17.4-r3",
+				"versions": [
+					{"version": "17.4-r3", "published_at": "2026-12-01T10:00:00Z", "changelog": {"upstream_version": {"from": "17.4-r2", "to": "17.4-r3"}}},
+					{"version": "17.4-r2"}
+				],
+				"details": {"name": "PostgreSQL 17", "category": "databases"},
+				"create": {
+					"defaults": {"size": {"cpu": 2, "memory": 4096}},
+					"requirements": {"regions": ["nyc1"], "privileged": false}
+				}
+			}
+		}`)
+	})
+
+	image, _, err := client.MicroVMs.GetImage(ctx, "postgres-17", &GetMicroVMImageOptions{Arch: "x86_64"})
+	if err != nil {
+		t.Fatalf("MicroVMs.GetImage returned error: %v", err)
+	}
+
+	if image.Slug != "postgres-17" || len(image.Versions) != 2 {
+		t.Fatalf("MicroVMs.GetImage returned %+v", image)
+	}
+	if got, want := string(image.Versions[0].Changelog), `{"upstream_version": {"from": "17.4-r2", "to": "17.4-r3"}}`; got != want {
+		t.Errorf("changelog = %s, expected %s", got, want)
+	}
+	if image.Versions[1].Changelog != nil {
+		t.Errorf("changelog of the second version = %s, expected none", image.Versions[1].Changelog)
+	}
+	if image.Create.Defaults.Size == nil || image.Create.Defaults.Size.CPU != 2 {
+		t.Errorf("default size = %+v", image.Create.Defaults.Size)
+	}
+}
+
+func TestMicroVMs_GetImage_EscapesSlug(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/microvms/microvm_images/python-3.14", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodGet)
+		if r.URL.RawQuery != "" {
+			t.Errorf("unexpected query = %q", r.URL.RawQuery)
+		}
+		fmt.Fprint(w, `{"microvm_image": {"slug": "python-3.14"}}`)
+	})
+
+	image, _, err := client.MicroVMs.GetImage(ctx, "python-3.14", nil)
+	if err != nil {
+		t.Fatalf("MicroVMs.GetImage returned error: %v", err)
+	}
+	if image.Slug != "python-3.14" {
+		t.Errorf("MicroVMs.GetImage returned %+v", image)
+	}
+}
+
+func TestMicroVMs_GetImage_EmptySlug(t *testing.T) {
+	setup()
+	defer teardown()
+
+	if _, _, err := client.MicroVMs.GetImage(ctx, "", nil); err == nil {
+		t.Error("expected an argument error")
+	}
+}
