@@ -1,5 +1,10 @@
 # Change Log
 
+## [1.256.0] - 2026-12-14
+
+- #1283 - @apinonformoso - microvms: add CreateCheckpointFromImage (MDROP-961)
+- #1281 - @mollashammirbaig - feat(sandbox): add keep_alive exec list, attach, and kill
+
 ## [1.255.0] - 2026-12-14
 
 - #1287 - @rmahato-code - hosted agents: add Session Upgrade types and methods
