@@ -2177,12 +2177,14 @@ func TestKubernetesClusters_GetNodePool(t *testing.T) {
 
 	kubeSvc := client.Kubernetes
 
+	spotReclaimedAt := time.Date(2026, 3, 8, 15, 4, 5, 0, time.UTC)
 	want := &KubernetesNodePool{
-		ID:    "8d91899c-0739-4a1a-acc5-deadbeefbb8a",
-		Size:  "s-1vcpu-1gb",
-		Count: 2,
-		Name:  "pool-a",
-		Tags:  []string{"tag-1"},
+		ID:              "8d91899c-0739-4a1a-acc5-deadbeefbb8a",
+		Size:            "s-1vcpu-1gb",
+		Count:           2,
+		Name:            "pool-a",
+		Tags:            []string{"tag-1"},
+		SpotReclaimedAt: &spotReclaimedAt,
 	}
 
 	jBlob := `
@@ -2194,7 +2196,8 @@ func TestKubernetesClusters_GetNodePool(t *testing.T) {
 		"name": "pool-a",
 		"tags": [
 			"tag-1"
-		]
+		],
+		"spot_reclaimed_at": "2026-03-08T15:04:05Z"
 	}
 }`
 
