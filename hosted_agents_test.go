@@ -2709,13 +2709,13 @@ func TestHostedAgents_UpdateSessionConfig_Validation(t *testing.T) {
 	assert.Contains(t, err.Error(), "session id is required")
 
 	for name, update := range map[string]*HostedAgentSessionConfigUpdateRequest{
-		"nil request":    nil,
-		"empty manifest": {},
+		"nil request": nil,
+		"empty body":  {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, _, err := client.HostedAgents.UpdateSessionConfig(ctx, "sess-cfg", update)
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), "manifest yaml is required")
+			assert.Contains(t, err.Error(), "manifest yaml or reasoning effort is required")
 		})
 	}
 }
@@ -2752,4 +2752,53 @@ func TestHostedAgentSession_DecodesConfigFields(t *testing.T) {
 	assert.Equal(t, HostedAgentSessionConfigUpdateStateFailed, s.Update.State)
 	assert.True(t, s.Update.Reverted)
 	assert.Equal(t, "boom", s.Update.Detail)
+}
+
+func TestHostedAgents_UpdateSessionConfig_ReasoningEffort(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		effort string
+		body   string
+	}{
+		{"set", "high", `{"reasoning_effort":"high"}`},
+		{"clear", "", `{"reasoning_effort":""}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setup()
+			defer teardown()
+
+			mux.HandleFunc("/v2/harness-runtime/sessions/sess-cfg", func(w http.ResponseWriter, r *http.Request) {
+				testMethod(t, r, http.MethodPatch)
+				raw, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				assert.JSONEq(t, tc.body, string(raw), "the effort travels alone")
+
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusAccepted)
+				fmt.Fprint(w, `{"session": {"session_id": "sess-cfg", "status": "SESSION_STATUS_UPDATING"}, "outcome": "ACCEPTED"}`)
+			})
+
+			effort := tc.effort
+			got, resp, err := client.HostedAgents.UpdateSessionConfig(ctx, "sess-cfg", &HostedAgentSessionConfigUpdateRequest{ReasoningEffort: &effort})
+			require.NoError(t, err)
+			assert.Equal(t, http.StatusAccepted, resp.StatusCode)
+			assert.Equal(t, HostedAgentSessionConfigUpdateOutcomeAccepted, got.Outcome)
+		})
+	}
+}
+
+func TestHostedAgents_UpdateSessionConfig_NeedsExactlyOneOfManifestOrEffort(t *testing.T) {
+	setup()
+	defer teardown()
+
+	effort := "high"
+	for name, req := range map[string]*HostedAgentSessionConfigUpdateRequest{
+		"nil request": nil,
+		"empty":       {},
+		"both":        {ManifestYAML: "env: {}\n", ReasoningEffort: &effort},
+	} {
+		_, resp, err := client.HostedAgents.UpdateSessionConfig(ctx, "sess-cfg", req)
+		require.Error(t, err, name)
+		assert.Nil(t, resp, "%s: no request is sent", name)
+	}
 }
