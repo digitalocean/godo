@@ -108,3 +108,21 @@ func TestGetMetricsByID(t *testing.T) {
 		t.Fatalf("got %d metrics, want 0", len(got))
 	}
 }
+
+func TestGetMetricsHTMLInsights404(t *testing.T) {
+	a, c := newAPI(t)
+	start := time.Unix(1700000000, 0).UTC()
+	end := time.Unix(1700000030, 0).UTC()
+	a.handlers["GET /v2/insights/query/mem1/prom/api/v1/query_range"] = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(404)
+		fmt.Fprint(w, `<!DOCTYPE html><html><title>DigitalOcean - Maintenance</title></html>`)
+	}
+	_, err := c.GetMetrics(context.Background(), "sb-1", sandbox.GetMetricsParams{Start: start, End: end})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(err.Error(), sandbox.InsightsUnavailableMsg) {
+		t.Fatalf("error = %v, want InsightsUnavailableMsg", err)
+	}
+}
