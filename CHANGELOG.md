@@ -1,5 +1,9 @@
 # Change Log
 
+## [1.258.0] - 2026-12-17
+
+- #1295 - @rak16 - microvms: add privileged to create and to the MicroVM (MDROP-1022)
+
 ## [1.257.0] - 2026-12-17
 
 - #1293 - @amandhaw - hosted agents: add ReasoningEffort to UpdateSessionConfig (MARSOHS-3762)
