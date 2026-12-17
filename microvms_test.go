@@ -611,6 +611,55 @@ func TestMicroVMs_Create_EntrypointCommand(t *testing.T) {
 	}
 }
 
+// Nil must be omitted and false must be sent: the API reads an absent
+// privileged as "use the team's default" and false as "not this one".
+func TestMicroVMs_Create_Privileged(t *testing.T) {
+	yes, no := true, false
+	tests := []struct {
+		name string
+		sent *bool
+		want interface{}
+	}{
+		{name: "nil is omitted"},
+		{name: "false is sent", sent: &no, want: false},
+		{name: "true is sent", sent: &yes, want: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setup()
+			defer teardown()
+
+			mux.HandleFunc("/v2/microvms", func(w http.ResponseWriter, r *http.Request) {
+				testMethod(t, r, http.MethodPost)
+
+				var got map[string]interface{}
+				if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+					t.Fatalf("decode request body: %v", err)
+				}
+				value, present := got["privileged"]
+				if present != (tc.sent != nil) || value != tc.want {
+					t.Errorf("Create body privileged = %v (present %t), want %v", value, present, tc.want)
+				}
+
+				fmt.Fprint(w, `{"microvm": {"id": "eee-555", "privileged": true}}`)
+			})
+
+			microVM, _, err := client.MicroVMs.Create(ctx, &MicroVMCreateRequest{
+				Name:       "dind",
+				Source:     &MicroVMSource{OCIRef: "docker.io/library/docker:dind"},
+				Privileged: tc.sent,
+			})
+			if err != nil {
+				t.Fatalf("MicroVMs.Create returned error: %v", err)
+			}
+			if !microVM.Privileged {
+				t.Error("MicroVMs.Create did not decode privileged from the response")
+			}
+		})
+	}
+}
+
 func TestMicroVMs_Create_RegistryCredential(t *testing.T) {
 	setup()
 	defer teardown()
