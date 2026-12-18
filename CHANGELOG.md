@@ -1,5 +1,25 @@
 # Change Log
 
+## [1.258.0] - 2026-12-17
+
+- #1295 - @rak16 - microvms: add privileged to create and to the MicroVM (MDROP-1022)
+
+## [1.257.0] - 2026-12-17
+
+- #1293 - @amandhaw - hosted agents: add ReasoningEffort to UpdateSessionConfig (MARSOHS-3762)
+- #1292 - @llDrLove - CON-14637 Add spot_reclaimed_at property to node pool response
+
+## [1.256.0] - 2026-12-14
+
+- #1283 - @apinonformoso - microvms: add CreateCheckpointFromImage (MDROP-961)
+- #1281 - @mollashammirbaig - feat(sandbox): add keep_alive exec list, attach, and kill
+
+## [1.255.0] - 2026-12-14
+
+- #1287 - @rmahato-code - hosted agents: add Session Upgrade types and methods
+- #1286 - @ddatta-do - fix VPC Subnets godo client
+- #1284 - @mdadhich-do - sandbox: add max_timeout_seconds, expires_at, and Update (PATCH)
+
 ## [1.254.0] - 2026-12-10
 
 - #1280 - @abhinavkumar-lang - droplets: add ListPendingReclaim
