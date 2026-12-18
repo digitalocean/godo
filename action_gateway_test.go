@@ -55,6 +55,7 @@ func TestActionGatewayPublicOperations(t *testing.T) {
 		{"Connections", "List", "GET", "/connections", "provider=jira&sort_direction=desc", "", []interface{}{&ActionGatewayConnectionListOptions{Provider: "jira", SortDirection: "desc"}}},
 		{"Connections", "Get", "GET", "/connections/id", "", "", []interface{}{"id"}},
 		{"Connections", "Delete", "DELETE", "/connections/id", "", "", []interface{}{"id"}},
+		{"Connections", "Reconnect", "POST", "/connections/id/reconnect", "", `{"scopes":["read:jira-user","write:jira-work"]}`, []interface{}{"id", &ActionGatewayConnectionReconnectRequest{Scopes: []string{"read:jira-user", "write:jira-work"}}}},
 		{"ProviderCredentials", "Create", "POST", "/provider-credentials", "", `{"provider":"github","kind":"PROVIDER_CREDENTIAL_KIND_OAUTH_CLIENT","display_name":"Production","client_id":"client","client_secret":"secret","reusable_by_team":true}`, []interface{}{&ActionGatewayProviderCredentialCreateRequest{Provider: "github", Kind: ActionGatewayProviderCredentialKindOAuthClient, DisplayName: "Production", ClientID: "client", ClientSecret: "secret", ReusableByTeam: true}}},
 		{"ProviderCredentials", "List", "GET", "/provider-credentials", "provider=github", "", []interface{}{&ActionGatewayProviderCredentialListOptions{Provider: "github"}}},
 		{"ProviderCredentials", "Get", "GET", "/provider-credentials/cred%2F1", "", "", []interface{}{"cred/1"}},
@@ -81,8 +82,8 @@ func TestActionGatewayPublicOperations(t *testing.T) {
 		{"ActorLimits", "Set", "POST", "/actors/alice/limits:set", "", `{"overrides":[{"category":"LIMIT_CATEGORY_WEB_SEARCH_REQUESTS_PER_MINUTE","requests_per_minute":"10"}]}`, []interface{}{"alice", &ActionGatewaySetLimitsRequest{Overrides: []ActionGatewayLimitOverride{{Category: "LIMIT_CATEGORY_WEB_SEARCH_REQUESTS_PER_MINUTE", RequestsPerMinute: "10"}}}}},
 		{"ActorLimits", "Clear", "POST", "/actors/alice/limits:clear", "", `{"categories":["LIMIT_CATEGORY_WEB_SEARCH_REQUESTS_PER_MINUTE"]}`, []interface{}{"alice", &ActionGatewayClearLimitsRequest{Categories: []string{"LIMIT_CATEGORY_WEB_SEARCH_REQUESTS_PER_MINUTE"}}}},
 	}
-	if len(operations) != 60 {
-		t.Fatalf("expected all 60 public operations, got %d", len(operations))
+	if len(operations) != 61 {
+		t.Fatalf("expected all 61 public operations, got %d", len(operations))
 	}
 	for _, operation := range operations {
 		t.Run(operation.resource+"/"+operation.name, func(t *testing.T) {
@@ -136,6 +137,15 @@ func TestActionGatewayEmptyPathArguments(t *testing.T) {
 		{"view ID", "viewID", func() error { _, _, err := client.ActionGateway.OutputViews.Get(ctx, ""); return err }},
 		{"server ref", "ref", func() error { _, _, err := client.ActionGateway.MCPServers.Get(ctx, ""); return err }},
 		{"connection ID", "id", func() error { _, _, err := client.ActionGateway.Connections.Get(ctx, ""); return err }},
+		{"reconnect connection ID", "id", func() error {
+			_, _, err := client.ActionGateway.Connections.Reconnect(ctx, "", &ActionGatewayConnectionReconnectRequest{})
+			return err
+		}},
+		{"reconnect body", "body", func() error { _, _, err := client.ActionGateway.Connections.Reconnect(ctx, "id", nil); return err }},
+		{"force and reconnect scopes", "body", func() error {
+			_, _, err := client.ActionGateway.Connections.Reconnect(ctx, "id", &ActionGatewayConnectionReconnectRequest{Force: PtrTo(true), Scopes: []string{"read"}})
+			return err
+		}},
 		{"provider credential ID", "id", func() error { _, _, err := client.ActionGateway.ProviderCredentials.Get(ctx, ""); return err }},
 		{"updated provider credential ID", "id", func() error {
 			_, _, err := client.ActionGateway.ProviderCredentials.Update(ctx, " ", &ActionGatewayProviderCredentialUpdateRequest{})

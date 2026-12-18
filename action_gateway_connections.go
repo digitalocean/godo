@@ -93,6 +93,13 @@ type ActionGatewayConnectionCreateRequest struct {
 	Network              *ActionGatewayConnectionCreateNetwork `json:"network,omitempty"`
 }
 
+// ActionGatewayConnectionReconnectRequest resumes a connection or requests
+// additional OAuth scopes. Force and scopes cannot be combined.
+type ActionGatewayConnectionReconnectRequest struct {
+	Force  *bool    `json:"force,omitempty"`
+	Scopes []string `json:"scopes,omitempty"`
+}
+
 // ActionGatewayConnectionResponse contains one connection and any pending authorization.
 type ActionGatewayConnectionResponse struct {
 	Connection    *ActionGatewayConnection              `json:"connection"`
@@ -122,6 +129,22 @@ func (s *ActionGatewayConnectionsService) Create(ctx context.Context, body *Acti
 		return nil, nil, NewArgError("body", "cannot be nil")
 	}
 	return actionGatewayRequest[ActionGatewayConnectionResponse](ctx, s.client, http.MethodPost, actionGatewayPath+"/connections", nil, body)
+}
+
+// Reconnect resumes a connection's authorization. With scopes, the active
+// grant stays usable while the returned authorization is completed.
+func (s *ActionGatewayConnectionsService) Reconnect(ctx context.Context, id string, body *ActionGatewayConnectionReconnectRequest) (*ActionGatewayConnectionResponse, *Response, error) {
+	path, err := actionGatewayItem(actionGatewayPath+"/connections", actionGatewayPathPart{"id", id})
+	if err != nil {
+		return nil, nil, err
+	}
+	if body == nil {
+		return nil, nil, NewArgError("body", "cannot be nil")
+	}
+	if body.Force != nil && len(body.Scopes) > 0 {
+		return nil, nil, NewArgError("body", "force and scopes cannot be combined")
+	}
+	return actionGatewayRequest[ActionGatewayConnectionResponse](ctx, s.client, http.MethodPost, path+"/reconnect", nil, body)
 }
 
 // List lists connections.
