@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"reflect"
 	"testing"
 	"time"
@@ -123,6 +124,111 @@ func TestSandboxes_List(t *testing.T) {
 	want := &SandboxList{Sandboxes: []Sandbox{*sandboxWant(SandboxStateRunning)}, NextPageToken: "t2"}
 	if !reflect.DeepEqual(list, want) {
 		t.Errorf("Sandboxes.List returned %+v, expected %+v", list, want)
+	}
+}
+
+func TestSandboxes_CreateWithNameAndLabels(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/sandboxes", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPost)
+		var got map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if got["name"] != "launch-7f3a" {
+			t.Errorf("name = %v", got["name"])
+		}
+		if !reflect.DeepEqual(got["labels"], map[string]interface{}{"launch": "launch-7f3a"}) {
+			t.Errorf("labels = %v", got["labels"])
+		}
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{"sandbox":{"sandbox_id":"sb-1","template":"coding-base","state":"SANDBOX_STATE_RUNNING","name":"launch-7f3a","labels":{"launch":"launch-7f3a"}}}`)
+	})
+
+	sb, _, err := client.Sandboxes.Create(ctx, &SandboxCreateRequest{
+		Template: "coding-base",
+		SizeSlug: "mars-2vcpu-4gb",
+		Name:     "launch-7f3a",
+		Labels:   map[string]string{"launch": "launch-7f3a"},
+	})
+	if err != nil {
+		t.Fatalf("Sandboxes.Create returned error: %v", err)
+	}
+	if sb.Name != "launch-7f3a" || !reflect.DeepEqual(sb.Labels, map[string]string{"launch": "launch-7f3a"}) {
+		t.Errorf("Sandboxes.Create returned %+v", sb)
+	}
+}
+
+func TestSandboxes_CreateOmitsEmptyNameAndLabels(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/sandboxes", func(w http.ResponseWriter, r *http.Request) {
+		var got map[string]interface{}
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		for _, k := range []string{"name", "labels"} {
+			if _, ok := got[k]; ok {
+				t.Errorf("%s was sent: %+v", k, got)
+			}
+		}
+		fmt.Fprintf(w, `{"sandbox":%s}`, sandboxJSON)
+	})
+
+	if _, _, err := client.Sandboxes.Create(ctx, &SandboxCreateRequest{Template: "t", SizeSlug: "s", Labels: map[string]string{}}); err != nil {
+		t.Fatalf("Sandboxes.Create returned error: %v", err)
+	}
+}
+
+func TestSandboxes_CreateNameConflict(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/sandboxes", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		fmt.Fprint(w, `{"id":"name_conflict","message":"name taken","sandbox_id":"01a0ef1a-d873-793d-ae6a-5dd6239be62a","request_id":"req-1"}`)
+	})
+
+	_, _, err := client.Sandboxes.Create(ctx, &SandboxCreateRequest{Template: "t", SizeSlug: "s", Name: "taken"})
+	apiErr, ok := err.(*ErrorResponse)
+	if !ok {
+		t.Fatalf("Sandboxes.Create returned %#v, expected an ErrorResponse", err)
+	}
+	if apiErr.Response.StatusCode != http.StatusConflict || apiErr.ID != SandboxErrorNameConflict ||
+		apiErr.SandboxID != "01a0ef1a-d873-793d-ae6a-5dd6239be62a" || apiErr.RequestID != "req-1" {
+		t.Errorf("ErrorResponse = %+v", apiErr)
+	}
+}
+
+func TestSandboxes_ListFilters(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/sandboxes", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodGet)
+		want := url.Values{
+			"label":      {"launch:l-1", "rollout:r:2026"},
+			"name":       {"launch-7f3a"},
+			"template":   {"coding-base"},
+			"state":      {"SANDBOX_STATE_RUNNING"},
+			"page_token": {"t1"},
+		}
+		if got := r.URL.Query(); !reflect.DeepEqual(got, want) {
+			t.Errorf("query = %v, expected %v", got, want)
+		}
+		fmt.Fprintf(w, `{"sandboxes":[%s]}`, sandboxJSON)
+	})
+
+	_, _, err := client.Sandboxes.List(ctx, &SandboxListOptions{
+		State:     SandboxStateRunning,
+		Name:      "launch-7f3a",
+		Template:  "coding-base",
+		Labels:    map[string]string{"rollout": "r:2026", "launch": "l-1"},
+		PageToken: "t1",
+	})
+	if err != nil {
+		t.Fatalf("Sandboxes.List returned error: %v", err)
 	}
 }
 
