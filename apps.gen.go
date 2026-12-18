@@ -402,7 +402,6 @@ type AppSecureHeaderSpec struct {
 	RemoveHeader bool `json:"remove_header,omitempty"`
 }
 
-
 // AppInsightsSpec AppInsightsSpec selects which Insights logs a component emits. Omitted means logs are off. Existing apps are unchanged.
 type AppInsightsSpec struct {
 	Logs *AppInsightsSpecSignal `json:"logs,omitempty"`

@@ -964,7 +964,6 @@ func TestAppIngressSpecRuleStringMatch_GetPrefix(tt *testing.T) {
 	a.GetPrefix()
 }
 
-
 func TestAppInsightsSpec_GetLogs(tt *testing.T) {
 	a := &AppInsightsSpec{}
 	a.GetLogs()
@@ -1181,7 +1180,6 @@ func TestAppJobSpec_GetImage(tt *testing.T) {
 	a = nil
 	a.GetImage()
 }
-
 
 func TestAppJobSpec_GetInsights(tt *testing.T) {
 	a := &AppJobSpec{}
@@ -1700,7 +1698,6 @@ func TestAppServiceSpec_GetInactivitySleep(tt *testing.T) {
 	a = nil
 	a.GetInactivitySleep()
 }
-
 
 func TestAppServiceSpec_GetInsights(tt *testing.T) {
 	a := &AppServiceSpec{}
@@ -2296,7 +2293,6 @@ func TestAppWorkerSpec_GetImage(tt *testing.T) {
 	a = nil
 	a.GetImage()
 }
-
 
 func TestAppWorkerSpec_GetInsights(tt *testing.T) {
 	a := &AppWorkerSpec{}

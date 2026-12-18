@@ -1093,7 +1093,6 @@ func (a *AppIngressSpecRuleStringMatch) GetPrefix() string {
 	return *a.Prefix
 }
 
-
 // GetLogs returns the Logs field.
 func (a *AppInsightsSpec) GetLogs() *AppInsightsSpecSignal {
 	if a == nil {
@@ -1341,7 +1340,6 @@ func (a *AppJobSpec) GetImage() *ImageSourceSpec {
 	}
 	return a.Image
 }
-
 
 // GetInsights returns the Insights field.
 func (a *AppJobSpec) GetInsights() *AppInsightsSpec {
@@ -1934,7 +1932,6 @@ func (a *AppServiceSpec) GetInactivitySleep() *AppServiceSpecInactivitySleep {
 	}
 	return a.InactivitySleep
 }
-
 
 // GetInsights returns the Insights field.
 func (a *AppServiceSpec) GetInsights() *AppInsightsSpec {
@@ -2615,7 +2612,6 @@ func (a *AppWorkerSpec) GetImage() *ImageSourceSpec {
 	}
 	return a.Image
 }
-
 
 // GetInsights returns the Insights field.
 func (a *AppWorkerSpec) GetInsights() *AppInsightsSpec {
