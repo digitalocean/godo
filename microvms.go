@@ -247,6 +247,18 @@ type MicroVM struct {
 	// Privileged reports whether the workload runs under the privileged
 	// profile. Fixed at create.
 	Privileged bool `json:"privileged,omitempty"`
+	// ImageMounts are the read-only OCI images mounted into the workload
+	// container at create, in canonical form. Empty when the MicroVM has none.
+	ImageMounts []MicroVMImageMount `json:"image_mounts,omitempty"`
+}
+
+// MicroVMImageMount is one read-only OCI image mounted into the workload
+// container before start. OCIRef is a public image or an image in the team's
+// own DigitalOcean Container Registry, stored in canonical form. Target is
+// the absolute path where that image's root filesystem is mounted.
+type MicroVMImageMount struct {
+	OCIRef string `json:"oci_ref,omitempty"`
+	Target string `json:"target,omitempty"`
 }
 
 // MicroVMEgressAction is what happens to a destination no egress rule matches.
@@ -348,6 +360,14 @@ type MicroVMCreateRequest struct {
 	// without Docker workloads. Only valid with an OCIRef source and fixed
 	// at create.
 	Privileged *bool `json:"privileged,omitempty"`
+	// ImageMounts mounts read-only OCI images into the workload container
+	// before start. At most two. Only valid with an OCIRef source; setting
+	// the field on a checkpoint restore, an empty list included, returns
+	// 400 INVALID_IMAGE_MOUNTS because the restore inherits the origin's
+	// mounts. Requires the image_mounts feature. A mount in another team's
+	// DOCR registry returns 403. When EgressPolicy is set, the registry
+	// hosts needed to pull each mount are allowed automatically.
+	ImageMounts []MicroVMImageMount `json:"image_mounts,omitempty"`
 }
 
 // MicroVMUpdateRequest represents a request to update a MicroVM. Set at

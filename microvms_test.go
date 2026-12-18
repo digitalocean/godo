@@ -706,6 +706,86 @@ func TestMicroVMs_Create_RegistryCredential(t *testing.T) {
 	}
 }
 
+func TestMicroVMs_Create_ImageMounts(t *testing.T) {
+	setup()
+	defer teardown()
+
+	createRequest := &MicroVMCreateRequest{
+		Name:   "with-supervisor",
+		Source: &MicroVMSource{OCIRef: "docker.io/library/busybox:1.36"},
+		ImageMounts: []MicroVMImageMount{
+			{OCIRef: "registry.digitalocean.com/hedra/supervisor:1.4", Target: "/opt/supervisor"},
+		},
+	}
+
+	mux.HandleFunc("/v2/microvms", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPost)
+
+		expected := map[string]interface{}{
+			"name":   "with-supervisor",
+			"source": map[string]interface{}{"oci_ref": "docker.io/library/busybox:1.36"},
+			"image_mounts": []interface{}{
+				map[string]interface{}{
+					"oci_ref": "registry.digitalocean.com/hedra/supervisor:1.4",
+					"target":  "/opt/supervisor",
+				},
+			},
+		}
+
+		var got map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		if !reflect.DeepEqual(got, expected) {
+			t.Errorf("Create body\n got=%#v\nwant=%#v", got, expected)
+		}
+
+		fmt.Fprint(w, `{"microvm": {"id": "fff-666", "image_mounts": [{"oci_ref": "docker.io/library/supervisor:1.4", "target": "/opt/supervisor"}]}}`)
+	})
+
+	microVM, _, err := client.MicroVMs.Create(ctx, createRequest)
+	if err != nil {
+		t.Fatalf("MicroVMs.Create returned error: %v", err)
+	}
+	want := []MicroVMImageMount{
+		{OCIRef: "docker.io/library/supervisor:1.4", Target: "/opt/supervisor"},
+	}
+	if !reflect.DeepEqual(microVM.ImageMounts, want) {
+		t.Errorf("MicroVMs.Create returned ImageMounts %+v, expected %+v", microVM.ImageMounts, want)
+	}
+}
+
+func TestMicroVMs_Get_ImageMounts(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/microvms/aaa-111", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodGet)
+		fmt.Fprint(w, `{
+			"microvm": {
+				"id": "aaa-111",
+				"image_mounts": [
+					{"oci_ref": "docker.io/library/busybox:1.36", "target": "/opt/tools"},
+					{"oci_ref": "registry.digitalocean.com/hedra/supervisor:1.4", "target": "/opt/supervisor"}
+				]
+			}
+		}`)
+	})
+
+	microVM, _, err := client.MicroVMs.Get(ctx, "aaa-111")
+	if err != nil {
+		t.Fatalf("MicroVMs.Get returned error: %v", err)
+	}
+
+	want := []MicroVMImageMount{
+		{OCIRef: "docker.io/library/busybox:1.36", Target: "/opt/tools"},
+		{OCIRef: "registry.digitalocean.com/hedra/supervisor:1.4", Target: "/opt/supervisor"},
+	}
+	if !reflect.DeepEqual(microVM.ImageMounts, want) {
+		t.Errorf("MicroVMs.Get returned ImageMounts %+v, expected %+v", microVM.ImageMounts, want)
+	}
+}
+
 func TestMicroVMs_Create_FromCheckpoint(t *testing.T) {
 	setup()
 	defer teardown()
