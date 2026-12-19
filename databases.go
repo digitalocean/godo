@@ -363,9 +363,10 @@ type DatabaseBackupRestore struct {
 
 // DatabaseCreateFirewallRule is a rule describing an inbound source to a database
 type DatabaseCreateFirewallRule struct {
-	UUID  string `json:"uuid"`
-	Type  string `json:"type"`
-	Value string `json:"value"`
+	UUID        string `json:"uuid"`
+	Type        string `json:"type"`
+	Value       string `json:"value"`
+	Description string `json:"description,omitempty"`
 }
 
 // DatabaseCreateRequest represents a request to create a database cluster
@@ -585,6 +586,7 @@ type DatabaseFirewallRule struct {
 	ClusterUUID string    `json:"cluster_uuid"`
 	Type        string    `json:"type"`
 	Value       string    `json:"value"`
+	Description string    `json:"description,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 }
 
