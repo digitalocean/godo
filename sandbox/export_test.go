@@ -45,3 +45,11 @@ func SetPartURLBatch(n int) (restore func()) {
 
 // PollDelay is the wait after the attempt-th status poll.
 func PollDelay(attempt int) time.Duration { return pollDelay(attempt) }
+
+// SetDirectFileLimit changes the largest direct upload for a test. A negative
+// limit forces every upload onto the staged transport.
+func SetDirectFileLimit(n int64) (restore func()) {
+	old := directFileLimit
+	directFileLimit = n
+	return func() { directFileLimit = old }
+}

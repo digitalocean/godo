@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/digitalocean/godo"
 	"github.com/digitalocean/godo/sandbox"
+	"golang.org/x/oauth2"
 )
 
 // fakeTransfers is the staged-transfer routes of sandbox-api plus the Spaces
@@ -29,38 +32,53 @@ type fakeTransfers struct {
 	mu sync.Mutex
 
 	// configuration
-	partSize    int64
-	inline      int                // part URLs sent with the start response
-	startStatus []int              // statuses answered before the start succeeds
-	putScript   map[int][]int      // part number -> statuses before the PUT succeeds
-	upStates    []string           // upload status polls, in order; the last repeats
-	upSHA       string             // sha256 reported by the sandbox ("" = the real one)
-	upError     string             // error_message of a failed upload
-	payload     []byte             // what a download serves
-	downStates  []string           // download status polls
-	downError   string             // error_message of a failed download
-	downSHA     string             // sha256 reported by the sandbox ("" = the real one)
-	downBytes   int64              // bytes_written reported ("" = the real one)
-	downGets    []http.HandlerFunc // behavior of each GET to Spaces, in order; the last repeats
-	expires     time.Time
+	partSize      int64
+	inline        int                // part URLs sent with the start response
+	startStatus   []int              // statuses answered before the start succeeds
+	putScript     map[int][]int      // part number -> statuses before the PUT succeeds
+	upStates      []string           // upload status polls, in order; the last repeats
+	upSHA         string             // sha256 reported by the sandbox ("" = the real one)
+	upError       string             // error_message of a failed upload
+	payload       []byte             // what a download serves
+	downStates    []string           // download status polls
+	downError     string             // error_message of a failed download
+	downSHA       string             // sha256 reported by the sandbox ("" = the real one)
+	downBytes     int64              // bytes_written reported ("" = the real one)
+	downGets      []http.HandlerFunc // behavior of each GET to Spaces, in order; the last repeats
+	directPayload []byte
+	writeStatus   []int
+	readStatus    []int
+	directReads   []http.HandlerFunc
+	expires       time.Time
 
 	// observations
-	start       map[string]any
-	startCalls  int
-	parts       map[int][]byte
-	putCalls    map[int]int
-	urlRequests [][]int
-	commits     []string
-	polls       int
-	cancels     int
-	cancelPath  string
-	storageAuth []string
-	apiAuth     string
-	spacesGets  int
+	start        map[string]any
+	startCalls   int
+	parts        map[int][]byte
+	putCalls     map[int]int
+	urlRequests  [][]int
+	commits      []string
+	polls        int
+	cancels      int
+	cancelPath   string
+	storageAuth  []string
+	apiAuth      string
+	spacesGets   int
+	writeCalls   int
+	writes       [][]byte
+	writePaths   []url.Values
+	writeSHA     []string
+	writeLengths []int64
+	readCalls    int
+	readPaths    []url.Values
+	downStarts   int
 }
 
 func newFakeTransfers(t *testing.T) *fakeTransfers {
 	t.Helper()
+	// The tests below were written for the staged transport. Direct-transport
+	// tests opt back in with a small limit.
+	t.Cleanup(sandbox.SetDirectFileLimit(-1))
 	f := &fakeTransfers{
 		t: t, partSize: 4, inline: 1000,
 		putScript: map[int][]int{}, parts: map[int][]byte{}, putCalls: map[int]int{},
@@ -78,6 +96,8 @@ func newFakeTransfers(t *testing.T) *fakeTransfers {
 	mux.HandleFunc("POST "+base+"upload/{id}/commit", f.handleCommit)
 	mux.HandleFunc("GET "+base+"upload/{id}", f.handleUploadStatus)
 	mux.HandleFunc("POST "+base+"upload/{id}/cancel", f.handleCancel)
+	mux.HandleFunc("POST "+base+"write", f.handleDirectWrite)
+	mux.HandleFunc("GET "+base+"read", f.handleDirectRead)
 	mux.HandleFunc("POST "+base+"download", f.handleStartDownload)
 	mux.HandleFunc("GET "+base+"download/{id}", f.handleDownloadStatus)
 	mux.HandleFunc("POST "+base+"download/{id}/cancel", f.handleCancel)
@@ -253,6 +273,7 @@ func (f *fakeTransfers) handleStartDownload(w http.ResponseWriter, r *http.Reque
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	f.mu.Lock()
 	f.start = body
+	f.downStarts++
 	f.mu.Unlock()
 	writeJSON(w, 202, `{"transfer_id":"tr-1","status":"pending"}`)
 }
@@ -296,6 +317,70 @@ func (f *fakeTransfers) handleSpacesGet(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	h(w, r)
+}
+
+func directDownloadBytes(payload []byte) []byte {
+	return append(append([]byte(nil), payload...), []byte("DOWSSHA1"+sha(payload)+"\n")...)
+}
+
+func useDirectTransfers(t *testing.T, limit int64) {
+	t.Helper()
+	t.Cleanup(sandbox.SetDirectFileLimit(limit))
+}
+
+func (f *fakeTransfers) handleDirectWrite(w http.ResponseWriter, r *http.Request) {
+	f.noteAuth(r)
+	body, _ := io.ReadAll(r.Body)
+	f.mu.Lock()
+	f.writeCalls++
+	f.writes = append(f.writes, body)
+	f.writePaths = append(f.writePaths, r.URL.Query())
+	f.writeSHA = append(f.writeSHA, r.Header.Get("X-Content-Sha256"))
+	f.writeLengths = append(f.writeLengths, r.ContentLength)
+	status := http.StatusOK
+	if len(f.writeStatus) > 0 {
+		status = f.writeStatus[0]
+		f.writeStatus = f.writeStatus[1:]
+	}
+	f.mu.Unlock()
+	if status != http.StatusOK {
+		w.Header().Set("Retry-After", "2")
+		writeJSON(w, status, `{"id":"busy","message":"try again"}`)
+		return
+	}
+	writeJSON(w, status, fmt.Sprintf(`{"path":%q,"bytes_written":"%d"}`, r.URL.Query().Get("path"), len(body)))
+}
+
+func (f *fakeTransfers) handleDirectRead(w http.ResponseWriter, r *http.Request) {
+	f.noteAuth(r)
+	f.mu.Lock()
+	i := f.readCalls
+	f.readCalls++
+	f.readPaths = append(f.readPaths, r.URL.Query())
+	status := 0
+	if len(f.readStatus) > 0 {
+		status = f.readStatus[0]
+		f.readStatus = f.readStatus[1:]
+	}
+	var scripted http.HandlerFunc
+	if len(f.directReads) > 0 {
+		scripted = f.directReads[min(i, len(f.directReads)-1)]
+	}
+	payload := append([]byte(nil), f.directPayload...)
+	f.mu.Unlock()
+	if status != 0 {
+		w.Header().Set("Retry-After", "2")
+		writeJSON(w, status, `{"id":"unavailable","message":"try another transport"}`)
+		return
+	}
+	if scripted != nil {
+		scripted(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-Workspace-Is-Archive", r.URL.Query().Get("as_archive"))
+	w.Header().Set("X-Workspace-Size-Bytes", strconv.Itoa(len(payload)))
+	_, _ = w.Write(directDownloadBytes(payload))
 }
 
 // recordSleeps replaces the retry wait with a recorder, so no test really
@@ -890,6 +975,345 @@ func TestDownloadRetriesA429OnThePoll(t *testing.T) {
 	}
 	if got := waits(); fmt.Sprint(got) != fmt.Sprint([]time.Duration{time.Second, time.Second}) {
 		t.Errorf("waits = %v", got)
+	}
+}
+
+// -- direct transport ---------------------------------------------------------
+
+func TestUploadUsesDirectWriteAtAndBelowTheLimit(t *testing.T) {
+	for _, data := range [][]byte{nil, []byte("abc"), []byte("abcd")} {
+		t.Run(strconv.Itoa(len(data)), func(t *testing.T) {
+			f := newFakeTransfers(t)
+			useDirectTransfers(t, 4)
+			res, err := f.files().Upload(context.Background(), "/workspace/file", bytes.NewReader(data), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.TransferID != "" || res.BytesWritten != int64(len(data)) || res.SHA256 != sha(data) {
+				t.Errorf("result = %+v", res)
+			}
+			if f.writeCalls != 1 || f.startCalls != 0 {
+				t.Fatalf("direct writes = %d, staged starts = %d", f.writeCalls, f.startCalls)
+			}
+			if !bytes.Equal(f.writes[0], data) || f.writeLengths[0] != int64(len(data)) || f.writeSHA[0] != sha(data) {
+				t.Errorf("body = %q, length = %d, SHA = %q", f.writes[0], f.writeLengths[0], f.writeSHA[0])
+			}
+			if got := f.writePaths[0].Get("path"); got != "/workspace/file" {
+				t.Errorf("path = %q", got)
+			}
+		})
+	}
+}
+
+func TestUploadDirectUsesTheRemainingSourceAndArchiveOptions(t *testing.T) {
+	f := newFakeTransfers(t)
+	useDirectTransfers(t, 7)
+	src := strings.NewReader("skip:payload")
+	if _, err := src.Seek(5, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	var progress [2]int64
+	res, err := f.files().Upload(context.Background(), "/workspace/out", src, &sandbox.UploadOptions{
+		IsArchive: true,
+		OnProgress: func(done, total int64) {
+			progress = [2]int64{done, total}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(f.writes[0]) != "payload" || res.BytesWritten != 7 || res.TransferID != "" {
+		t.Errorf("body = %q, result = %+v", f.writes[0], res)
+	}
+	if f.writePaths[0].Get("is_archive") != "true" || progress != [2]int64{7, 7} {
+		t.Errorf("query = %v, progress = %v", f.writePaths[0], progress)
+	}
+}
+
+func TestUploadAboveTheDirectLimitUsesStagedTransport(t *testing.T) {
+	recordSleeps(t)
+	f := newFakeTransfers(t)
+	useDirectTransfers(t, 4)
+	res, err := f.files().Upload(context.Background(), "/p", strings.NewReader("abcde"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.TransferID != "tr-1" || f.startCalls != 1 || f.writeCalls != 0 || string(f.assembled()) != "abcde" {
+		t.Errorf("result = %+v, staged starts = %d, direct writes = %d, body = %q", res, f.startCalls, f.writeCalls, f.assembled())
+	}
+}
+
+func TestUploadDirectRetriesBusyResponsesWithAFreshBody(t *testing.T) {
+	waits := recordSleeps(t)
+	f := newFakeTransfers(t)
+	useDirectTransfers(t, 4)
+	f.writeStatus = []int{429, 503}
+	if _, err := f.files().Upload(context.Background(), "/p", strings.NewReader("abcd"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if f.writeCalls != 3 || f.startCalls != 0 {
+		t.Fatalf("direct writes = %d, staged starts = %d", f.writeCalls, f.startCalls)
+	}
+	for _, body := range f.writes {
+		if string(body) != "abcd" {
+			t.Errorf("retry body = %q", body)
+		}
+	}
+	if got := fmt.Sprint(waits()); got != fmt.Sprint([]time.Duration{2 * time.Second, 2 * time.Second}) {
+		t.Errorf("waits = %s", got)
+	}
+}
+
+func TestUploadDirectErrorDoesNotStartAStagedTransfer(t *testing.T) {
+	f := newFakeTransfers(t)
+	useDirectTransfers(t, 4)
+	f.writeStatus = []int{400}
+	_, err := f.files().Upload(context.Background(), "/p", strings.NewReader("abcd"), nil)
+	var apiErr *godo.ErrorResponse
+	if !errors.As(err, &apiErr) || apiErr.Response.StatusCode != 400 || f.startCalls != 0 {
+		t.Fatalf("err = %v, staged starts = %d", err, f.startCalls)
+	}
+}
+
+func TestDownloadDirectVerifiesFooterAndExcludesItFromResults(t *testing.T) {
+	f := newFakeTransfers(t)
+	useDirectTransfers(t, 4)
+	f.directPayload = []byte("hello world\n")
+	var dst bytes.Buffer
+	var last [2]int64
+	res, err := f.files().Download(context.Background(), "/workspace/hello", &dst, &sandbox.DownloadOptions{
+		AsArchive: true,
+		OnProgress: func(done, total int64) {
+			last = [2]int64{done, total}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dst.String() != "hello world\n" || res.TransferID != "" || res.BytesWritten != 12 || res.SHA256 != sha(f.directPayload) {
+		t.Errorf("body = %q, result = %+v", dst.String(), res)
+	}
+	if last != [2]int64{12, 12} || f.readCalls != 1 || f.downStarts != 0 {
+		t.Errorf("progress = %v, direct reads = %d, staged starts = %d", last, f.readCalls, f.downStarts)
+	}
+	if f.readPaths[0].Get("path") != "/workspace/hello" || f.readPaths[0].Get("as_archive") != "true" {
+		t.Errorf("query = %v", f.readPaths[0])
+	}
+}
+
+func TestDownloadDirectEmptyFile(t *testing.T) {
+	f := newFakeTransfers(t)
+	useDirectTransfers(t, 4)
+	var dst bytes.Buffer
+	res, err := f.files().Download(context.Background(), "/p", &dst, nil)
+	if err != nil || dst.Len() != 0 || res.BytesWritten != 0 || res.SHA256 != sha(nil) || res.TransferID != "" {
+		t.Fatalf("body = %q, result = %+v, err = %v", dst.String(), res, err)
+	}
+}
+
+func TestDownloadDirect413FallsBackToStagedTransport(t *testing.T) {
+	recordSleeps(t)
+	f := newFakeTransfers(t)
+	useDirectTransfers(t, 4)
+	f.readStatus = []int{http.StatusRequestEntityTooLarge}
+	f.payload = []byte("staged payload")
+	var dst bytes.Buffer
+	res, err := f.files().Download(context.Background(), "/p", &dst, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dst.String() != "staged payload" || res.TransferID != "tr-1" || f.readCalls != 1 || f.downStarts != 1 || f.spacesGets != 1 {
+		t.Errorf("body = %q, result = %+v, direct = %d, staged = %d, storage = %d", dst.String(), res, f.readCalls, f.downStarts, f.spacesGets)
+	}
+}
+
+func TestDownloadDirectErrorStatusesDoNotFallBack(t *testing.T) {
+	for _, status := range []int{400, 404, 500} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			f := newFakeTransfers(t)
+			useDirectTransfers(t, 4)
+			f.readStatus = []int{status}
+			_, err := f.files().Download(context.Background(), "/p", io.Discard, nil)
+			var apiErr *godo.ErrorResponse
+			if !errors.As(err, &apiErr) || apiErr.Response.StatusCode != status || f.readCalls != 1 || f.downStarts != 0 {
+				t.Fatalf("err = %v, direct reads = %d, staged starts = %d", err, f.readCalls, f.downStarts)
+			}
+		})
+	}
+}
+
+func TestDownloadDirectRetriesBusyResponses(t *testing.T) {
+	waits := recordSleeps(t)
+	f := newFakeTransfers(t)
+	useDirectTransfers(t, 4)
+	f.readStatus = []int{429, 503}
+	f.directPayload = []byte("hi")
+	var dst bytes.Buffer
+	if _, err := f.files().Download(context.Background(), "/p", &dst, nil); err != nil {
+		t.Fatal(err)
+	}
+	if dst.String() != "hi" || f.readCalls != 3 || f.downStarts != 0 {
+		t.Errorf("body = %q, direct reads = %d, staged starts = %d", dst.String(), f.readCalls, f.downStarts)
+	}
+	if got := fmt.Sprint(waits()); got != fmt.Sprint([]time.Duration{2 * time.Second, 2 * time.Second}) {
+		t.Errorf("waits = %s", got)
+	}
+}
+
+func TestDownloadDirectRejectsBadIntegrityWithoutFallback(t *testing.T) {
+	payload := bytes.Repeat([]byte("payload"), 20)
+	tests := []struct {
+		name string
+		body []byte
+		want string
+	}{
+		{name: "missing footer", body: payload, want: "integrity footer"},
+		{name: "truncated footer", body: append(append([]byte(nil), payload...), []byte("DOWSSHA1abc")...), want: "integrity footer"},
+		{name: "invalid footer", body: append(append([]byte(nil), payload...), []byte("NOTASHA1"+strings.Repeat("a", 64)+"\n")...), want: "invalid workspace download integrity footer"},
+		{name: "checksum mismatch", body: append(append([]byte(nil), payload...), []byte("DOWSSHA1"+strings.Repeat("0", 64)+"\n")...), want: "checksum mismatch"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFakeTransfers(t)
+			useDirectTransfers(t, 4)
+			f.directReads = []http.HandlerFunc{func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(tt.body) }}
+			_, err := f.files().Download(context.Background(), "/p", io.Discard, nil)
+			if err == nil || !strings.Contains(err.Error(), tt.want) || f.readCalls != 1 || f.downStarts != 0 {
+				t.Fatalf("err = %v, direct reads = %d, staged starts = %d", err, f.readCalls, f.downStarts)
+			}
+		})
+	}
+}
+
+func TestDownloadDirectRejectsAWrongSizeHintWithoutFallback(t *testing.T) {
+	f := newFakeTransfers(t)
+	useDirectTransfers(t, 4)
+	payload := []byte("payload")
+	f.directReads = []http.HandlerFunc{func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Workspace-Size-Bytes", "99")
+		_, _ = w.Write(directDownloadBytes(payload))
+	}}
+	_, err := f.files().Download(context.Background(), "/p", io.Discard, nil)
+	if err == nil || !strings.Contains(err.Error(), "incomplete") || f.readCalls != 1 || f.downStarts != 0 {
+		t.Fatalf("err = %v, direct reads = %d, staged starts = %d", err, f.readCalls, f.downStarts)
+	}
+}
+
+func TestDownloadDirectRetriesABrokenStreamIntoARewoundBuffer(t *testing.T) {
+	waits := recordSleeps(t)
+	f := newFakeTransfers(t)
+	useDirectTransfers(t, 4)
+	payload := bytes.Repeat([]byte("abcdefgh"), 25)
+	f.directPayload = payload
+	raw := directDownloadBytes(payload)
+	f.directReads = []http.HandlerFunc{breakOff(raw), nil}
+	dst := bytes.NewBufferString("keep:")
+	res, err := f.files().Download(context.Background(), "/p", dst, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(dst.Bytes(), append([]byte("keep:"), payload...)) || res.SHA256 != sha(payload) || f.readCalls != 2 || f.downStarts != 0 {
+		t.Errorf("body length = %d, result = %+v, direct reads = %d, staged starts = %d", dst.Len(), res, f.readCalls, f.downStarts)
+	}
+	if got := fmt.Sprint(waits()); got != fmt.Sprint([]time.Duration{500 * time.Millisecond}) {
+		t.Errorf("waits = %s", got)
+	}
+}
+
+func TestDownloadDirectRetriesABrokenStreamIntoARewoundFile(t *testing.T) {
+	recordSleeps(t)
+	f := newFakeTransfers(t)
+	useDirectTransfers(t, 4)
+	payload := bytes.Repeat([]byte("abcdefgh"), 25)
+	f.directPayload = payload
+	f.directReads = []http.HandlerFunc{breakOff(directDownloadBytes(payload)), nil}
+	dst, err := os.CreateTemp(t.TempDir(), "download-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.files().Download(context.Background(), "/p", dst, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := dst.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(dst.Name())
+	if err != nil || !bytes.Equal(got, payload) || f.readCalls != 2 {
+		t.Errorf("file length = %d, err = %v, direct reads = %d", len(got), err, f.readCalls)
+	}
+}
+
+func TestDownloadDirectDoesNotDuplicateIntoANonRewindableWriter(t *testing.T) {
+	recordSleeps(t)
+	f := newFakeTransfers(t)
+	useDirectTransfers(t, 4)
+	payload := bytes.Repeat([]byte("abcdefgh"), 25)
+	f.directPayload = payload
+	f.directReads = []http.HandlerFunc{breakOff(directDownloadBytes(payload)), nil}
+	var dst plainWriter
+	_, err := f.files().Download(context.Background(), "/p", &dst, nil)
+	if err == nil || !strings.Contains(err.Error(), "cannot be rewound") || f.readCalls != 1 || f.downStarts != 0 {
+		t.Fatalf("err = %v, direct reads = %d, staged starts = %d", err, f.readCalls, f.downStarts)
+	}
+	if dst.Len() == 0 {
+		t.Error("the test did not write a partial first attempt")
+	}
+}
+
+func TestDirectTransfersHonorCancellationWithoutStagedCalls(t *testing.T) {
+	f := newFakeTransfers(t)
+	useDirectTransfers(t, 4)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := f.files().Upload(ctx, "/p", strings.NewReader("abcd"), nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("upload err = %v", err)
+	}
+	if _, err := f.files().Download(ctx, "/p", io.Discard, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("download err = %v", err)
+	}
+	if f.writeCalls != 0 || f.readCalls != 0 || f.startCalls != 0 || f.downStarts != 0 {
+		t.Errorf("requests after cancellation: write %d read %d upload %d download %d", f.writeCalls, f.readCalls, f.startCalls, f.downStarts)
+	}
+}
+
+func TestDownloadDirectStopsAfterBoundedTransientRetries(t *testing.T) {
+	waits := recordSleeps(t)
+	f := newFakeTransfers(t)
+	useDirectTransfers(t, 4)
+	payload := bytes.Repeat([]byte("abcdefgh"), 25)
+	f.directPayload = payload
+	f.directReads = []http.HandlerFunc{breakOff(directDownloadBytes(payload))}
+	var dst bytes.Buffer
+	_, err := f.files().Download(context.Background(), "/p", &dst, nil)
+	if err == nil || !strings.Contains(err.Error(), "broke off") || f.readCalls != 4 || f.downStarts != 0 {
+		t.Fatalf("err = %v, direct reads = %d, staged starts = %d", err, f.readCalls, f.downStarts)
+	}
+	want := []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second}
+	if got := fmt.Sprint(waits()); got != fmt.Sprint(want) {
+		t.Errorf("waits = %s", got)
+	}
+}
+
+func TestUploadDirectReplaysSectionWithConfiguredClientRetry(t *testing.T) {
+	f := newFakeTransfers(t)
+	useDirectTransfers(t, 4)
+	f.writeStatus = []int{503}
+	tok := oauth2.NewClient(context.Background(), oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "test-token"}))
+	api, err := godo.New(tok, godo.SetBaseURL(f.srv.URL), godo.WithRetryAndBackoffs(godo.RetryConfig{
+		RetryMax: 1, RetryWaitMin: godo.PtrTo(0.001), RetryWaitMax: godo.PtrTo(0.001),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb, err := (&sandbox.Client{API: api}).Get(context.Background(), "sb-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sb.Files.Upload(context.Background(), "/p", strings.NewReader("abcd"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if f.writeCalls != 2 || len(f.writes) != 2 || string(f.writes[0]) != "abcd" || string(f.writes[1]) != "abcd" {
+		t.Errorf("direct calls = %d, bodies = %q", f.writeCalls, f.writes)
 	}
 }
 
