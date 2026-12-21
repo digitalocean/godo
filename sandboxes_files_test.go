@@ -1,12 +1,21 @@
 package godo
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/oauth2"
 )
 
 const sandboxFileEntryJSON = `{"name":"hello.txt","type":"FILE_ENTRY_TYPE_FILE","path":"/workspace/hello.txt","size":"12","mode":420,"permissions":"-rw-r--r--","owner":"user","group":"user","modified_time":"2026-03-25T12:00:00Z"}`
@@ -197,5 +206,212 @@ func TestSandboxes_MoveAndRemoveFile(t *testing.T) {
 	}
 	if _, err := client.Sandboxes.RemoveFile(ctx, "sb-1", ""); err == nil {
 		t.Error("an empty path returned no error")
+	}
+}
+
+func TestSandboxes_WriteFile(t *testing.T) {
+	setup()
+	defer teardown()
+
+	payload := []byte("payload")
+	mux.HandleFunc("/v2/sandboxes/sb-1/files/write", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPost)
+		if got := r.Header.Get("Content-Type"); got != "application/octet-stream" {
+			t.Errorf("Content-Type = %q", got)
+		}
+		if got := r.Header.Get("X-Content-Sha256"); got != transferSum {
+			t.Errorf("X-Content-Sha256 = %q", got)
+		}
+		if got := r.URL.Query().Get("path"); got != "/workspace/out" {
+			t.Errorf("path = %q", got)
+		}
+		if got := r.URL.Query().Get("is_archive"); got != "true" {
+			t.Errorf("is_archive = %q", got)
+		}
+		if r.ContentLength != int64(len(payload)) {
+			t.Errorf("Content-Length = %d, want %d", r.ContentLength, len(payload))
+		}
+		got, err := io.ReadAll(r.Body)
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Errorf("body = %q, %v", got, err)
+		}
+		fmt.Fprintf(w, `{"path":"/workspace/out","bytes_written":"%d"}`, len(payload))
+	})
+
+	body := io.NewSectionReader(bytes.NewReader(append([]byte("skip:"), payload...)), 5, int64(len(payload)))
+	got, _, err := client.Sandboxes.WriteFile(ctx, "sb-1", &SandboxFileWriteRequest{
+		Path: "/workspace/out", IsArchive: true, ContentSHA256: transferSum, Body: body,
+	})
+	if err != nil || got.Path != "/workspace/out" || got.BytesWritten != int64(len(payload)) {
+		t.Fatalf("WriteFile returned %+v, %v", got, err)
+	}
+}
+
+func TestSandboxes_WriteFileUnknownLength(t *testing.T) {
+	setup()
+	defer teardown()
+
+	const payload = "unknown length"
+	mux.HandleFunc("/v2/sandboxes/sb-1/files/write", func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || string(body) != payload {
+			t.Errorf("body = %q, %v", body, err)
+		}
+		fmt.Fprintf(w, `{"path":"/workspace/out","bytes_written":"%d"}`, len(payload))
+	})
+
+	_, _, err := client.Sandboxes.WriteFile(ctx, "sb-1", &SandboxFileWriteRequest{
+		Path: "/workspace/out", Body: io.NopCloser(strings.NewReader(payload)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSandboxes_WriteFilePreservesFilePositionWithRetry(t *testing.T) {
+	setup()
+	defer teardown()
+
+	const payload = "payload"
+	name := filepath.Join(t.TempDir(), "upload")
+	if err := os.WriteFile(name, []byte("skip:"+payload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if _, err := file.Seek(5, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+
+	var bodies []string
+	mux.HandleFunc("/v2/sandboxes/sb-1/files/write", func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		bodies = append(bodies, string(body))
+		if len(bodies) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprintf(w, `{"path":"/workspace/out","bytes_written":"%d"}`, len(payload))
+	})
+
+	oauthClient := oauth2.NewClient(oauth2.NoContext, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "token"}))
+	retryClient, err := New(oauthClient, WithRetryAndBackoffs(RetryConfig{
+		RetryMax: 1, RetryWaitMin: PtrTo(0.001), RetryWaitMax: PtrTo(0.001),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	retryClient.BaseURL, err = url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := retryClient.Sandboxes.WriteFile(ctx, "sb-1", &SandboxFileWriteRequest{
+		Path: "/workspace/out", Body: file,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.BytesWritten != int64(len(payload)) {
+		t.Errorf("bytes written = %d, want %d", got.BytesWritten, len(payload))
+	}
+	if !reflect.DeepEqual(bodies, []string{payload, payload}) {
+		t.Errorf("upload bodies = %q, want the remaining payload on both attempts", bodies)
+	}
+}
+
+func TestSandboxes_WriteFileValidates(t *testing.T) {
+	setup()
+	defer teardown()
+	for _, input := range []*SandboxFileWriteRequest{nil, {}, {Path: "/p"}} {
+		if _, _, err := client.Sandboxes.WriteFile(ctx, "sb-1", input); err == nil {
+			t.Errorf("WriteFile(%+v) returned no error", input)
+		}
+	}
+	if _, _, err := client.Sandboxes.WriteFile(ctx, "", &SandboxFileWriteRequest{Path: "/p", Body: bytes.NewReader(nil)}); err == nil {
+		t.Error("an empty sandbox ID returned no error")
+	}
+}
+
+func TestSandboxes_ReadFile(t *testing.T) {
+	setup()
+	defer teardown()
+
+	const payload = "the quick brown fox"
+	mux.HandleFunc("/v2/sandboxes/sb-1/files/read", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodGet)
+		if got := r.URL.Query().Get("path"); got != "/workspace/notes.txt" {
+			t.Errorf("path = %q", got)
+		}
+		if got := r.URL.Query().Get("as_archive"); got != "true" {
+			t.Errorf("as_archive = %q", got)
+		}
+		w.Header().Set("X-Workspace-Is-Archive", "true")
+		w.Header().Set("X-Workspace-Size-Bytes", "19")
+		fmt.Fprint(w, payload+workspaceDownloadFooter(payload))
+	})
+
+	got, resp, err := client.Sandboxes.ReadFile(ctx, "sb-1", &SandboxFileReadRequest{Path: "/workspace/notes.txt", AsArchive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || !got.IsArchive || got.SizeBytes != int64(len(payload)) {
+		t.Errorf("ReadFile returned %+v, response %+v", got, resp)
+	}
+	body, err := io.ReadAll(got.Body)
+	if err != nil || string(body) != payload {
+		t.Errorf("body = %q, %v", body, err)
+	}
+	if err := got.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Closing early releases the HTTP body; integrity verification requires
+	// reading through EOF, as the SandboxFileRead.Body contract states.
+	partial, _, err := client.Sandboxes.ReadFile(ctx, "sb-1", &SandboxFileReadRequest{Path: "/workspace/notes.txt", AsArchive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	one := make([]byte, 1)
+	if n, err := partial.Body.Read(one); n != 1 || err != nil {
+		t.Fatalf("partial read = %d, %v", n, err)
+	}
+	if err := partial.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSandboxes_ReadFile413IsTyped(t *testing.T) {
+	setup()
+	defer teardown()
+	mux.HandleFunc("/v2/sandboxes/sb-1/files/read", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		fmt.Fprint(w, `{"id":"too_large","message":"use a staged transfer"}`)
+	})
+	got, resp, err := client.Sandboxes.ReadFile(ctx, "sb-1", &SandboxFileReadRequest{Path: "/workspace/big"})
+	if got != nil || resp == nil || resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("ReadFile returned %+v, %+v, %v", got, resp, err)
+	}
+	var apiErr *ErrorResponse
+	if !errors.As(err, &apiErr) || apiErr.Response.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("error = %T %v", err, err)
+	}
+}
+
+func TestSandboxes_ReadFileValidates(t *testing.T) {
+	setup()
+	defer teardown()
+	for _, input := range []*SandboxFileReadRequest{nil, {}} {
+		if _, _, err := client.Sandboxes.ReadFile(ctx, "sb-1", input); err == nil {
+			t.Errorf("ReadFile(%+v) returned no error", input)
+		}
+	}
+	if _, _, err := client.Sandboxes.ReadFile(ctx, "", &SandboxFileReadRequest{Path: "/p"}); err == nil {
+		t.Error("an empty sandbox ID returned no error")
 	}
 }
