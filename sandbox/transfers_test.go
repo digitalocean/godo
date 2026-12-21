@@ -779,9 +779,14 @@ func TestDownloadStreamsFromStorageAndChecksTheResult(t *testing.T) {
 func TestDownloadAsArchive(t *testing.T) {
 	recordSleeps(t)
 	f := newFakeTransfers(t)
+	useDirectTransfers(t, 4)
 	f.payload = []byte("tarball")
-	if _, err := f.files().Download(context.Background(), "/workspace", io.Discard, &sandbox.DownloadOptions{AsArchive: true}); err != nil {
+	res, err := f.files().Download(context.Background(), "/workspace", io.Discard, &sandbox.DownloadOptions{AsArchive: true})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if res.TransferID != "tr-1" || f.readCalls != 0 || f.downStarts != 1 || f.spacesGets != 1 {
+		t.Errorf("result = %+v, direct reads = %d, staged starts = %d, storage gets = %d", res, f.readCalls, f.downStarts, f.spacesGets)
 	}
 	if f.start["as_archive"] != true {
 		t.Errorf("start body = %+v", f.start)
@@ -1082,7 +1087,6 @@ func TestDownloadDirectVerifiesFooterAndExcludesItFromResults(t *testing.T) {
 	var dst bytes.Buffer
 	var last [2]int64
 	res, err := f.files().Download(context.Background(), "/workspace/hello", &dst, &sandbox.DownloadOptions{
-		AsArchive: true,
 		OnProgress: func(done, total int64) {
 			last = [2]int64{done, total}
 		},
@@ -1096,7 +1100,7 @@ func TestDownloadDirectVerifiesFooterAndExcludesItFromResults(t *testing.T) {
 	if last != [2]int64{12, 12} || f.readCalls != 1 || f.downStarts != 0 {
 		t.Errorf("progress = %v, direct reads = %d, staged starts = %d", last, f.readCalls, f.downStarts)
 	}
-	if f.readPaths[0].Get("path") != "/workspace/hello" || f.readPaths[0].Get("as_archive") != "true" {
+	if f.readPaths[0].Get("path") != "/workspace/hello" || f.readPaths[0].Get("as_archive") != "" {
 		t.Errorf("query = %v", f.readPaths[0])
 	}
 }
