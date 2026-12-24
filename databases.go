@@ -244,6 +244,7 @@ type Database struct {
 	MaintenanceWindow        *DatabaseMaintenanceWindow `json:"maintenance_window,omitempty"`
 	CreatedAt                time.Time                  `json:"created_at,omitempty"`
 	PrivateNetworkUUID       string                     `json:"private_network_uuid,omitempty"`
+	SubnetUUID               string                     `json:"subnet_uuid,omitempty"`
 	Tags                     []string                   `json:"tags,omitempty"`
 	ProjectID                string                     `json:"project_id,omitempty"`
 	StorageSizeMib           uint64                     `json:"storage_size_mib,omitempty"`
@@ -377,6 +378,7 @@ type DatabaseCreateRequest struct {
 	Region             string                        `json:"region,omitempty"`
 	NumNodes           int                           `json:"num_nodes,omitempty"`
 	PrivateNetworkUUID string                        `json:"private_network_uuid"`
+	SubnetUUID         string                        `json:"subnet_uuid,omitempty"`
 	Tags               []string                      `json:"tags,omitempty"`
 	BackupRestore      *DatabaseBackupRestore        `json:"backup_restore,omitempty"`
 	ProjectID          string                        `json:"project_id"`
@@ -504,6 +506,7 @@ type DatabaseReplica struct {
 	Status             string              `json:"status"`
 	CreatedAt          time.Time           `json:"created_at"`
 	PrivateNetworkUUID string              `json:"private_network_uuid,omitempty"`
+	SubnetUUID         string              `json:"subnet_uuid,omitempty"`
 	Tags               []string            `json:"tags,omitempty"`
 	StorageSizeMib     uint64              `json:"storage_size_mib,omitempty"`
 	Size               string              `json:"size"`
@@ -569,6 +572,7 @@ type DatabaseCreateReplicaRequest struct {
 	Region             string      `json:"region"`
 	Size               string      `json:"size"`
 	PrivateNetworkUUID string      `json:"private_network_uuid"`
+	SubnetUUID         string      `json:"subnet_uuid,omitempty"`
 	Tags               []string    `json:"tags,omitempty"`
 	StorageSizeMib     uint64      `json:"storage_size_mib,omitempty"`
 	DOSettings         *DOSettings `json:"do_settings,omitempty"`

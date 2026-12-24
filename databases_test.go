@@ -5199,3 +5199,58 @@ func TestDatabases_GetStorageAutoscale(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, want, got)
 }
+
+func TestDatabases_SubnetUUID(t *testing.T) {
+	const subnetUUID = "aa45afe5-4d2f-4193-b9d2-fc439b73f057"
+
+	t.Run("create", func(t *testing.T) {
+		setup()
+		defer teardown()
+
+		createRequest := &DatabaseCreateRequest{
+			Name:               "backend-test",
+			EngineSlug:         "pg",
+			Region:             "nyc3",
+			SizeSlug:           "db-s-2vcpu-4gb",
+			NumNodes:           1,
+			PrivateNetworkUUID: "deadbeef-dead-4aa5-beef-deadbeef347d",
+			SubnetUUID:         subnetUUID,
+		}
+		mux.HandleFunc("/v2/databases", func(w http.ResponseWriter, r *http.Request) {
+			testMethod(t, r, http.MethodPost)
+			v := new(DatabaseCreateRequest)
+			require.NoError(t, json.NewDecoder(r.Body).Decode(v))
+			require.Equal(t, createRequest, v)
+			fmt.Fprintf(w, `{"database": {"id": "8d91899c-0739-4a1a-acc5-deadbeefbb8f", "private_network_uuid": "deadbeef-dead-4aa5-beef-deadbeef347d", "subnet_uuid": %q}}`, subnetUUID)
+		})
+
+		got, _, err := client.Databases.Create(ctx, createRequest)
+		require.NoError(t, err)
+		require.Equal(t, subnetUUID, got.SubnetUUID)
+	})
+
+	t.Run("create replica", func(t *testing.T) {
+		setup()
+		defer teardown()
+
+		dbID := "deadbeef-dead-4aa5-beef-deadbeef347d"
+		createRequest := &DatabaseCreateReplicaRequest{
+			Name:               "read-nyc3-01",
+			Region:             "nyc3",
+			Size:               "db-s-2vcpu-4gb",
+			PrivateNetworkUUID: "deadbeef-dead-4aa5-beef-deadbeef347d",
+			SubnetUUID:         subnetUUID,
+		}
+		mux.HandleFunc(fmt.Sprintf("/v2/databases/%s/replicas", dbID), func(w http.ResponseWriter, r *http.Request) {
+			testMethod(t, r, http.MethodPost)
+			v := new(DatabaseCreateReplicaRequest)
+			require.NoError(t, json.NewDecoder(r.Body).Decode(v))
+			require.Equal(t, createRequest, v)
+			fmt.Fprintf(w, `{"replica": {"name": "read-nyc3-01", "subnet_uuid": %q}}`, subnetUUID)
+		})
+
+		got, _, err := client.Databases.CreateReplica(ctx, dbID, createRequest)
+		require.NoError(t, err)
+		require.Equal(t, subnetUUID, got.SubnetUUID)
+	})
+}
