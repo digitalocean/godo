@@ -36,7 +36,8 @@ Run each from the repository root, for example `go run ./examples/sandbox/01-hel
 | [`09-errors`](09-errors/main.go) | `sandbox.IsNotFound`, `IsInvalidRequest`, `IsUnauthorized`, request id, `CommandError` |
 | [`10-parallel`](10-parallel/main.go) | Runs three sandboxes at the same time with goroutines |
 | [`11-cleanup`](11-cleanup/main.go) | Lists your sandboxes older than `MAX_AGE_HOURS`; deletes them with `DELETE=1` |
-| [`12-commands`](12-commands/main.go) | Background commands: start, list, attach by pid, kill, wait |
+| [`12-commands`](12-commands/main.go) | Background commands: start, list, attach by pid, kill, wait (deprecated; prefer `29-background-exec`) |
+| [`29-background-exec`](29-background-exec/main.go) | Background exec: `Exec.Start` with `Background`, List, Get, Attach, Kill |
 | [`13-pty`](13-pty/main.go) | An interactive terminal: `Exec.Start` with a PTY, write, read, resize, exit |
 | [`14-archive`](14-archive/main.go) | `Upload` with `IsArchive` and `Download` with `AsArchive`: a tar in and out of a directory |
 | [`15-network`](15-network/main.go) | No internet access, a default sandbox, `EnvVars` as secrets |
@@ -337,6 +338,19 @@ forks, _ := sb.Fork(sandbox.WithIdempotencyKey(ctx, "fork-1234"), 1)
 
 `Create` and `CreateWorkspace` send a new random key on every call, so a retry inside one call is already safe. Set `IdempotencyKey` to make a retry safe across calls or processes. Within 24 hours the same key and params return the first result; the same key with different params fails with 422 (`idempotency_key_reused`, which `sandbox.IsInvalidRequest` reports). `Fork` and `Rollback` send no key unless the context comes from `sandbox.WithIdempotencyKey`, because a replayed fork returns the earlier forks instead of starting new ones. The example creates twice with one key, reuses the key with a different body, forks twice with one key and prints what it saw.
 
+## 29. Background exec
+
+```go
+sess, _ := sb.Exec.Start(ctx, []string{"bash", "-lc", "make test"}, &sandbox.ExecStartOptions{Background: true})
+execID := sess.ExecID
+_ = sess.Close() // process keeps running
+got, _ := sb.Exec.Get(ctx, execID)
+attached, _ := sb.Exec.Attach(ctx, execID)
+_ = sb.Exec.Kill(ctx, execID)
+```
+
+Prefer this over `Commands.Start` (deprecated). `List` / `Get` / `Attach` / `Kill` manage the exec after you disconnect. See [`29-background-exec`](29-background-exec/main.go).
+
 ## Known limits
 
 | Area | What happens | What to do |
@@ -345,7 +359,7 @@ forks, _ := sb.Fork(sandbox.WithIdempotencyKey(ctx, "fork-1234"), 1)
 | `Command.WriteStdin` | 404 | Use `Exec.Start` for stdin (example 4) |
 | `Files` | Only paths under `/workspace` work | Use `/workspace` |
 | `Files.Download` with `AsArchive` | Meant for a directory | Plain `Download` for a file |
-| `Exec` timeout | A command that runs into its timeout answers 504 after about 10 seconds | Keep exec calls short; use `Commands.Start` for long jobs |
+| `Exec` timeout | A command that runs into its timeout answers 504 after about 10 seconds | Keep one-shot execs short; use `Exec.Start` with `Background` for long jobs (example 29) |
 | `Template.Delete` | 400 while a build is active | Wait for the build first |
 | Egress | Bare sandboxes accept only none or unrestricted | Host lists: use `Network` (see `19-egress`) |
 

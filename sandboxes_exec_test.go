@@ -257,3 +257,91 @@ func TestSandboxes_StartExec_noTimeoutNoDeadline(t *testing.T) {
 		t.Error("an exec without a timeout must have no watchdog")
 	}
 }
+
+func TestSandboxes_StartExec_background(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/sandboxes/sb-1/exec", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPost)
+		var got map[string]interface{}
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		want := map[string]interface{}{
+			"argv":       []interface{}{"bash", "-lc", "make test"},
+			"background": true,
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("request body = %+v, expected %+v", got, want)
+		}
+		fmt.Fprint(w, `{"result":{"started":{"exec_id":"ex-bg"}}}`+"\n"+
+			fmt.Sprintf(`{"result":{"stdout":%q}}`, b64("ok\n"))+"\n")
+	})
+
+	stream, _, err := client.Sandboxes.StartExec(ctx, "sb-1", &SandboxExecStartRequest{
+		Argv: []string{"bash", "-lc", "make test"}, Background: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	ev, err := stream.Next()
+	if err != nil || ev.Started == nil || ev.Started.ExecID != "ex-bg" {
+		t.Fatalf("started = %#v, %v", ev, err)
+	}
+}
+
+func TestSandboxes_GetListKillStreamExec(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/sandboxes/sb-1/exec", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodGet)
+		fmt.Fprint(w, `{"execs":[{"exec_id":"ex-1","state":"running","background":true,"argv":["make","test"]}]}`)
+	})
+	mux.HandleFunc("/v2/sandboxes/sb-1/exec/ex-1", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodGet)
+		fmt.Fprint(w, `{"exec_id":"ex-1","state":"exited","exit_code":3,"timed_out":false,"background":true}`)
+	})
+	mux.HandleFunc("/v2/sandboxes/sb-1/exec/ex-1/stream", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodGet)
+		fmt.Fprint(w, `{"result":{"truncated":{"dropped_bytes":"10"}}}`+"\n"+
+			fmt.Sprintf(`{"result":{"stdout":%q}}`, b64("tail\n"))+"\n"+
+			`{"result":{"exit":{"exit_code":3,"timed_out":true}}}`+"\n")
+	})
+	mux.HandleFunc("/v2/sandboxes/sb-1/exec/ex-1/kill", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPost)
+		fmt.Fprint(w, `{}`)
+	})
+
+	list, _, err := client.Sandboxes.ListExecs(ctx, "sb-1")
+	if err != nil || len(list.Execs) != 1 || !list.Execs[0].Background {
+		t.Fatalf("ListExecs = %#v, %v", list, err)
+	}
+	got, _, err := client.Sandboxes.GetExec(ctx, "sb-1", "ex-1")
+	if err != nil || got.State != SandboxExecStateExited || got.ExitCode == nil || *got.ExitCode != 3 {
+		t.Fatalf("GetExec = %#v, %v", got, err)
+	}
+	stream, _, err := client.Sandboxes.StreamExec(ctx, "sb-1", "ex-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	ev, err := stream.Next()
+	if err != nil || ev.Truncated == nil || ev.Truncated.DroppedBytes != 10 {
+		t.Fatalf("truncated = %#v, %v", ev, err)
+	}
+	ev, err = stream.Next()
+	if err != nil || string(ev.Stdout) != "tail\n" {
+		t.Fatalf("stdout = %#v, %v", ev, err)
+	}
+	ev, err = stream.Next()
+	if err != nil || ev.Exit == nil || !ev.Exit.TimedOut || ev.Exit.ExitCode != 3 {
+		t.Fatalf("exit = %#v, %v", ev, err)
+	}
+	if _, err := client.Sandboxes.KillExec(ctx, "sb-1", "ex-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := client.Sandboxes.GetExec(ctx, "sb-1", ""); err == nil {
+		t.Error("empty exec id returned no error")
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/digitalocean/godo"
 	"github.com/digitalocean/godo/sandbox"
 )
 
@@ -256,6 +257,60 @@ func TestExecPlainStartHasNoIDAndRejectsStdin(t *testing.T) {
 	res, err := s.Wait(ctx, nil)
 	if err != nil || res.ExitCode != 1 || res.Stdout != "x" {
 		t.Errorf("Wait = %+v, %v", res, err)
+	}
+}
+
+func TestExecBackgroundStartGetListAttachKill(t *testing.T) {
+	a, sb := sandboxWithCommands(t)
+	a.handlers[execPath] = reply(200, ev(`{"started":{"exec_id":"ex-bg"}}`)+stdout([]byte("hi\n")))
+	a.handlers["GET /v2/sandboxes/sb-1/exec"] = reply(200, `{"execs":[{"exec_id":"ex-bg","state":"running","background":true}]}`)
+	a.handlers["GET /v2/sandboxes/sb-1/exec/ex-bg"] = reply(200, `{"exec_id":"ex-bg","state":"exited","exit_code":0,"background":true}`)
+	a.handlers["GET /v2/sandboxes/sb-1/exec/ex-bg/stream"] = reply(200,
+		ev(`{"truncated":{"dropped_bytes":"4"}}`)+stdout([]byte("tail\n"))+execExit(0, "1"))
+	a.handlers["POST /v2/sandboxes/sb-1/exec/ex-bg/kill"] = reply(200, `{}`)
+	ctx := context.Background()
+
+	s, err := sb.Exec.Start(ctx, []string{"bash", "-lc", "make test"}, &sandbox.ExecStartOptions{Background: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if s.ExecID != "ex-bg" {
+		t.Fatalf("ExecID = %q", s.ExecID)
+	}
+	body := a.bodies[len(a.bodies)-1]
+	if body["background"] != true || body["keep_stdin_open"] != nil {
+		t.Errorf("start body = %+v", body)
+	}
+
+	list, err := sb.Exec.List(ctx)
+	if err != nil || len(list) != 1 || !list[0].Background {
+		t.Fatalf("List = %#v, %v", list, err)
+	}
+	got, err := sb.Exec.Get(ctx, "ex-bg")
+	if err != nil || got.State != godo.SandboxExecStateExited || got.ExitCode == nil || *got.ExitCode != 0 {
+		t.Fatalf("Get = %#v, %v", got, err)
+	}
+	attached, err := sb.Exec.Attach(ctx, "ex-bg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer attached.Close()
+	var types []sandbox.EventType
+	for e, err := range attached.Events(ctx) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		types = append(types, e.Type)
+		if e.Type == sandbox.EventTruncated && e.DroppedBytes != 4 {
+			t.Errorf("DroppedBytes = %d", e.DroppedBytes)
+		}
+	}
+	if fmt.Sprint(types) != "[truncated stdout exit]" {
+		t.Errorf("types = %v", types)
+	}
+	if err := sb.Exec.Kill(ctx, "ex-bg"); err != nil {
+		t.Fatal(err)
 	}
 }
 
