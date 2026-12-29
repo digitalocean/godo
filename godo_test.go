@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -726,6 +727,61 @@ func TestDo_rateLimit_errorResponse(t *testing.T) {
 	reset := time.Date(2013, 7, 1, 17, 47, 53, 0, time.UTC)
 	if client.Rate.Reset.UTC() != reset {
 		t.Errorf("Client rate reset = %v, expected %v", client.Rate.Reset, reset)
+	}
+}
+
+func TestWithRetryAndBackoffsWithoutOAuth(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tls  bool
+	}{
+		{"default client", false},
+		{"custom transport", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts atomic.Int32
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if attempts.Add(1) == 1 {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+			})
+			var srv *httptest.Server
+			var httpClient *http.Client
+			if tc.tls {
+				// Only the server's own transport trusts its test certificate.
+				srv = httptest.NewTLSServer(handler)
+				httpClient = srv.Client()
+			} else {
+				srv = httptest.NewServer(handler)
+			}
+			defer srv.Close()
+
+			c, err := New(httpClient, WithRetryAndBackoffs(RetryConfig{
+				RetryMax:     1,
+				RetryWaitMin: PtrTo(0.0),
+				RetryWaitMax: PtrTo(0.0),
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := c.HTTPClient.Get(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || attempts.Load() != 2 {
+				t.Fatalf("got status %d after %d attempts, want 200 after 2 attempts", resp.StatusCode, attempts.Load())
+			}
+		})
+	}
+}
+
+func TestWithRetryAndBackoffsNilOAuthTransport(t *testing.T) {
+	httpClient := &http.Client{Transport: (*oauth2.Transport)(nil)}
+	if _, err := New(httpClient, WithRetryAndBackoffs(RetryConfig{RetryMax: 1})); err == nil {
+		t.Fatal("expected an error for a nil *oauth2.Transport")
 	}
 }
 

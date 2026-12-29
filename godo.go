@@ -155,8 +155,9 @@ type Client struct {
 //
 // to explicitly set the RetryWaitMin and RetryWaitMax values.
 //
-// Note: Opting to use the go-retryablehttp client will overwrite any custom HTTP client passed into New().
-// Only the oauth2.TokenSource and Timeout will be maintained.
+// Enabling retries replaces the HTTP client passed to New. The retry client
+// keeps the original timeout and uses the supplied transport for each attempt.
+// For an *oauth2.Transport, only the token source is kept and applied before retries.
 type RetryConfig struct {
 	RetryMax     int
 	RetryWaitMin *float64    // Minimum time to wait
@@ -454,16 +455,19 @@ func New(httpClient *http.Client, opts ...ClientOpt) (*Client, error) {
 			return retryablehttp.DefaultRetryPolicy(ctx, resp, err)
 		}
 
-		var source *oauth2.Transport
-		if _, ok := c.HTTPClient.Transport.(*oauth2.Transport); ok {
-			source = c.HTTPClient.Transport.(*oauth2.Transport)
-		}
+		transport := c.HTTPClient.Transport
 		c.HTTPClient = retryableClient.StandardClient()
-		c.HTTPClient.Transport = &oauth2.Transport{
-			Base:   c.HTTPClient.Transport,
-			Source: source.Source,
+		if oauthTransport, ok := transport.(*oauth2.Transport); ok {
+			if oauthTransport == nil {
+				return nil, fmt.Errorf("godo: nil *oauth2.Transport")
+			}
+			c.HTTPClient.Transport = &oauth2.Transport{
+				Base:   c.HTTPClient.Transport,
+				Source: oauthTransport.Source,
+			}
+		} else if transport != nil {
+			retryableClient.HTTPClient.Transport = transport
 		}
-
 	}
 
 	return c, nil
