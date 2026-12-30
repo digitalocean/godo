@@ -1,6 +1,6 @@
 // Command get prints the current account using the hand-written client.
 //
-// Same endpoint as examples/account/get-v2: GET /v2/account.
+// Endpoint: GET /v2/account.
 //
 //	DIGITALOCEAN_TOKEN=... go run ./examples/account/get
 package main
