@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/digitalocean/godo/internal/agents"
 	"github.com/digitalocean/godo/v2"
 	"github.com/google/go-querystring/query"
 	"github.com/hashicorp/go-retryablehttp"
