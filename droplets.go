@@ -6,9 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"time"
 )
 
-const dropletBasePath = "v2/droplets"
+const (
+	dropletBasePath               = "v2/droplets"
+	dropletPendingReclaimBasePath = "v2/reports/droplet_pending_reclaim"
+)
 
 var errNoNetworks = errors.New("no networks have been defined")
 
@@ -34,6 +39,7 @@ type DropletsService interface {
 	ListBackupPolicies(context.Context, *ListOptions) (map[int]*DropletBackupPolicy, *Response, error)
 	ListSupportedBackupPolicies(context.Context) ([]*SupportedBackupPolicy, *Response, error)
 	ListAssociatedResourcesForDeletion(context.Context, int) (*DropletAssociatedResources, *Response, error)
+	ListPendingReclaim(context.Context, *ListOptions) ([]DropletPendingReclaim, *Response, error)
 }
 
 // DropletsServiceOp handles communication with the Droplet related methods of the
@@ -166,6 +172,18 @@ type kernelsRoot struct {
 	Kernels []Kernel `json:"kernels,omitempty"`
 	Links   *Links   `json:"links"`
 	Meta    *Meta    `json:"meta"`
+}
+
+// DropletPendingReclaim is a spot Droplet that is scheduled to be reclaimed.
+type DropletPendingReclaim struct {
+	DropletID          int       `json:"droplet_id"`
+	EstimatedReclaimAt time.Time `json:"estimated_reclaim_at"`
+}
+
+type dropletPendingReclaimRoot struct {
+	PendingReclaim []DropletPendingReclaim `json:"pending_reclaim"`
+	Links          *Links                  `json:"links"`
+	Meta           *Meta                   `json:"meta"`
 }
 
 type dropletSnapshotsRoot struct {
@@ -394,7 +412,7 @@ func (s *DropletsServiceOp) ListWithGPUs(ctx context.Context, opt *ListOptions) 
 // ListByName lists all Droplets filtered by name returning only exact matches.
 // It is case-insensitive
 func (s *DropletsServiceOp) ListByName(ctx context.Context, name string, opt *ListOptions) ([]Droplet, *Response, error) {
-	path := fmt.Sprintf("%s?name=%s", dropletBasePath, name)
+	path := fmt.Sprintf("%s?name=%s", dropletBasePath, url.QueryEscape(name))
 	path, err := addOptions(path, opt)
 	if err != nil {
 		return nil, nil, err
@@ -405,7 +423,7 @@ func (s *DropletsServiceOp) ListByName(ctx context.Context, name string, opt *Li
 
 // ListByTag lists all Droplets matched by a Tag.
 func (s *DropletsServiceOp) ListByTag(ctx context.Context, tag string, opt *ListOptions) ([]Droplet, *Response, error) {
-	path := fmt.Sprintf("%s?tag_name=%s", dropletBasePath, tag)
+	path := fmt.Sprintf("%s?tag_name=%s", dropletBasePath, url.QueryEscape(tag))
 	path, err := addOptions(path, opt)
 	if err != nil {
 		return nil, nil, err
@@ -515,7 +533,7 @@ func (s *DropletsServiceOp) DeleteByTag(ctx context.Context, tag string) (*Respo
 		return nil, NewArgError("tag", "cannot be empty")
 	}
 
-	path := fmt.Sprintf("%s?tag_name=%s", dropletBasePath, tag)
+	path := fmt.Sprintf("%s?tag_name=%s", dropletBasePath, url.QueryEscape(tag))
 
 	return s.delete(ctx, path)
 }
@@ -665,6 +683,33 @@ func (s *DropletsServiceOp) Neighbors(ctx context.Context, dropletID int) ([]Dro
 	}
 
 	return root.Droplets, resp, err
+}
+
+// ListPendingReclaim lists the spot Droplets on the account that are scheduled to be reclaimed.
+func (s *DropletsServiceOp) ListPendingReclaim(ctx context.Context, opt *ListOptions) ([]DropletPendingReclaim, *Response, error) {
+	path, err := addOptions(dropletPendingReclaimBasePath, opt)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	req, err := s.client.NewRequest(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	root := new(dropletPendingReclaimRoot)
+	resp, err := s.client.Do(ctx, req, root)
+	if err != nil {
+		return nil, resp, err
+	}
+	if l := root.Links; l != nil {
+		resp.Links = l
+	}
+	if m := root.Meta; m != nil {
+		resp.Meta = m
+	}
+
+	return root.PendingReclaim, resp, err
 }
 
 // ListAssociatedResourcesForDeletion lists a Droplet's associated resources that can be destroyed along with the Droplet.

@@ -825,6 +825,38 @@ func TestKubernetesClusterCreateRequest_IsolatedWorkers_JsonMarshal(t *testing.T
 	}
 }
 
+func TestKubernetesClusterCreateRequest_MaxPodsPerNode_JsonMarshal(t *testing.T) {
+	tests := []struct {
+		name     string
+		req      *KubernetesClusterCreateRequest
+		contains string // substring that must be in JSON
+		omits    string // substring that must NOT be in JSON
+	}{
+		{
+			name:  "MaxPodsPerNode unset - field omitted",
+			req:   &KubernetesClusterCreateRequest{Name: "test", VersionSlug: "1.36"},
+			omits: `"max_pods_per_node"`,
+		},
+		{
+			name:     "MaxPodsPerNode set - field present",
+			req:      &KubernetesClusterCreateRequest{Name: "test", VersionSlug: "1.36", MaxPodsPerNode: 450},
+			contains: `"max_pods_per_node":450`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data, err := json.Marshal(tt.req)
+			require.NoError(t, err)
+			if tt.contains != "" {
+				require.Contains(t, string(data), tt.contains)
+			}
+			if tt.omits != "" {
+				require.NotContains(t, string(data), tt.omits)
+			}
+		})
+	}
+}
+
 func TestKubernetesClusters_Create(t *testing.T) {
 	setup()
 	defer teardown()
@@ -1357,6 +1389,150 @@ func TestKubernetesClusters_Create_IsolatedWorkers(t *testing.T) {
 	got, _, err := kubeSvc.Create(ctx, createRequest)
 	require.NoError(t, err)
 	require.Equal(t, want, got)
+}
+
+func TestKubernetesClusters_Create_MaxPodsPerNode(t *testing.T) {
+	setup()
+	defer teardown()
+
+	kubeSvc := client.Kubernetes
+
+	want := &KubernetesCluster{
+		ID:             "8d91899c-0739-4a1a-acc5-deadbeefbb8f",
+		Name:           "max-pods-cluster",
+		RegionSlug:     "s2r1",
+		VersionSlug:    "1.36.0-gen0",
+		MaxPodsPerNode: 450,
+		NodePools: []*KubernetesNodePool{
+			{
+				ID:    "8d91899c-0739-4a1a-acc5-deadbeefbb8a",
+				Size:  "s-1vcpu-1gb",
+				Count: 2,
+				Name:  "pool-a",
+			},
+		},
+		Status: &KubernetesClusterStatus{
+			State: KubernetesClusterStatusRunning,
+		},
+		CreatedAt: time.Date(2018, 6, 21, 8, 44, 38, 0, time.UTC),
+		UpdatedAt: time.Date(2018, 6, 21, 8, 44, 38, 0, time.UTC),
+	}
+	createRequest := &KubernetesClusterCreateRequest{
+		Name:           want.Name,
+		RegionSlug:     want.RegionSlug,
+		VersionSlug:    want.VersionSlug,
+		MaxPodsPerNode: want.MaxPodsPerNode,
+		NodePools: []*KubernetesNodePoolCreateRequest{
+			{
+				Size:  want.NodePools[0].Size,
+				Count: want.NodePools[0].Count,
+				Name:  want.NodePools[0].Name,
+			},
+		},
+	}
+
+	jBlob := `
+{
+	"kubernetes_cluster": {
+		"id": "8d91899c-0739-4a1a-acc5-deadbeefbb8f",
+		"name": "max-pods-cluster",
+		"region": "s2r1",
+		"version": "1.36.0-gen0",
+		"max_pods_per_node": 450,
+		"status": {
+			"state": "running"
+		},
+		"node_pools": [
+			{
+				"id": "8d91899c-0739-4a1a-acc5-deadbeefbb8a",
+				"size": "s-1vcpu-1gb",
+				"count": 2,
+				"name": "pool-a"
+			}
+		],
+		"created_at": "2018-06-21T08:44:38Z",
+		"updated_at": "2018-06-21T08:44:38Z"
+	}
+}`
+
+	mux.HandleFunc("/v2/kubernetes/clusters", func(w http.ResponseWriter, r *http.Request) {
+		v := new(KubernetesClusterCreateRequest)
+		err := json.NewDecoder(r.Body).Decode(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		testMethod(t, r, http.MethodPost)
+		require.Equal(t, v, createRequest)
+		fmt.Fprint(w, jBlob)
+	})
+
+	got, _, err := kubeSvc.Create(ctx, createRequest)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+}
+
+func TestKubernetesClusters_Create_InsightsTelemetryOptIn(t *testing.T) {
+	tests := []struct {
+		name     string
+		insights *KubernetesInsightsTelemetryOptIn
+		want     string
+	}{
+		{
+			name:     "omitted",
+			insights: nil,
+			want:     "",
+		},
+		{
+			name:     "no logs choice",
+			insights: &KubernetesInsightsTelemetryOptIn{},
+			want:     `{}`,
+		},
+		{
+			name:     "logs opt-in",
+			insights: &KubernetesInsightsTelemetryOptIn{Logs: PtrTo(true)},
+			want:     `{"logs":true}`,
+		},
+		{
+			name:     "logs explicit opt-out",
+			insights: &KubernetesInsightsTelemetryOptIn{Logs: PtrTo(false)},
+			want:     `{"logs":false}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setup()
+			defer teardown()
+
+			createRequest := &KubernetesClusterCreateRequest{
+				Name:       "insights-cluster",
+				RegionSlug: "nyc1",
+				Insights:   tt.insights,
+			}
+
+			mux.HandleFunc("/v2/kubernetes/clusters", func(w http.ResponseWriter, r *http.Request) {
+				testMethod(t, r, http.MethodPost)
+
+				var body map[string]json.RawMessage
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+
+				got, ok := body["insights"]
+				if tt.want == "" {
+					require.False(t, ok, "insights key should be omitted")
+				} else {
+					require.True(t, ok, "insights key should be present")
+					require.JSONEq(t, tt.want, string(got))
+				}
+
+				fmt.Fprint(w, `{"kubernetes_cluster": {"id": "8d91899c-0739-4a1a-acc5-deadbeefbb8f", "name": "insights-cluster"}}`)
+			})
+
+			got, _, err := client.Kubernetes.Create(ctx, createRequest)
+			require.NoError(t, err)
+			require.Equal(t, "insights-cluster", got.Name)
+		})
+	}
 }
 
 func TestKubernetesClusters_Update(t *testing.T) {
@@ -2001,12 +2177,14 @@ func TestKubernetesClusters_GetNodePool(t *testing.T) {
 
 	kubeSvc := client.Kubernetes
 
+	spotReclaimedAt := time.Date(2026, 3, 8, 15, 4, 5, 0, time.UTC)
 	want := &KubernetesNodePool{
-		ID:    "8d91899c-0739-4a1a-acc5-deadbeefbb8a",
-		Size:  "s-1vcpu-1gb",
-		Count: 2,
-		Name:  "pool-a",
-		Tags:  []string{"tag-1"},
+		ID:              "8d91899c-0739-4a1a-acc5-deadbeefbb8a",
+		Size:            "s-1vcpu-1gb",
+		Count:           2,
+		Name:            "pool-a",
+		Tags:            []string{"tag-1"},
+		SpotReclaimedAt: &spotReclaimedAt,
 	}
 
 	jBlob := `
@@ -2018,7 +2196,8 @@ func TestKubernetesClusters_GetNodePool(t *testing.T) {
 		"name": "pool-a",
 		"tags": [
 			"tag-1"
-		]
+		],
+		"spot_reclaimed_at": "2026-03-08T15:04:05Z"
 	}
 }`
 

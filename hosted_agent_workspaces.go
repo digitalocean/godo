@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 )
 
 // hostedAgentIdempotencyKeyHeader carries the optional client-chosen key that
@@ -45,7 +46,7 @@ type HostedAgentWorkspace struct {
 	// AttachedSessionID is the session that holds the workspace; omitted when no
 	// session does.
 	AttachedSessionID string `json:"attached_session_id,omitempty"`
-	SizeGibibytes     int32  `json:"size_gibibytes"`
+	SizeLimitGiB      int32  `json:"size_limit_gib"`
 	BytesUsed         int64  `json:"bytes_used"`
 	// LastSavedAt is when the workspace contents were last saved; omitted until
 	// the first save.
@@ -65,9 +66,9 @@ type HostedAgentWorkspace struct {
 
 // HostedAgentWorkspaceCreateRequest is the body for CreateWorkspace.
 type HostedAgentWorkspaceCreateRequest struct {
-	// SizeGibibytes is the size in GiB, from 1 to 100. The server validates it, and
-	// a team limit can lower the maximum.
-	SizeGibibytes int32 `json:"size_gibibytes"`
+	// SizeLimitGiB is the size limit of the workspace in GiB, from 1 to 100. The
+	// server validates it, and a team limit can lower the maximum.
+	SizeLimitGiB int32 `json:"size_limit_gib"`
 	// Name is an optional label. It is not unique.
 	Name string `json:"name,omitempty"`
 	// IdempotencyKey makes a retried create safe. It is sent as the
@@ -153,7 +154,7 @@ func (s *HostedAgentsServiceOp) GetWorkspace(ctx context.Context, workspaceID st
 	if workspaceID == "" {
 		return nil, nil, errors.New("hosted agents: workspace id is required")
 	}
-	path := fmt.Sprintf(hostedAgentWorkspaceByIDPath, workspaceID)
+	path := fmt.Sprintf(hostedAgentWorkspaceByIDPath, url.PathEscape(workspaceID))
 	req, err := s.client.NewRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, nil, err
@@ -177,7 +178,7 @@ func (s *HostedAgentsServiceOp) DeleteWorkspace(ctx context.Context, workspaceID
 	if workspaceID == "" {
 		return nil, errors.New("hosted agents: workspace id is required")
 	}
-	path := fmt.Sprintf(hostedAgentWorkspaceByIDPath, workspaceID)
+	path := fmt.Sprintf(hostedAgentWorkspaceByIDPath, url.PathEscape(workspaceID))
 	req, err := s.client.NewRequest(ctx, http.MethodDelete, path, nil)
 	if err != nil {
 		return nil, err

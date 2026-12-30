@@ -1,5 +1,162 @@
 # Change Log
 
+## [1.260.0] - 2026-12-18
+
+- #1300 - @schakraborty-do - microvms: add image mounts on create (MDROP-920)
+- #1289 - @sgupta832 - microvms: add the MicroVM image catalog calls (MDROP-971)
+
+## [1.259.0] - 2026-12-18
+
+- #1297 - @zluther89 - SECSWE-5956: support for new resource limits endpoint
+- #1298 - @asadhu-do - Add ManagerURN to LoadBalancerRequest
+- #1288 - @kamalkishore21 - apps: add Insights logs opt-in on service, worker, and job specs
+
+## [1.258.0] - 2026-12-17
+
+- #1295 - @rak16 - microvms: add privileged to create and to the MicroVM (MDROP-1022)
+
+## [1.257.0] - 2026-12-17
+
+- #1293 - @amandhaw - hosted agents: add ReasoningEffort to UpdateSessionConfig (MARSOHS-3762)
+- #1292 - @llDrLove - CON-14637 Add spot_reclaimed_at property to node pool response
+
+## [1.256.0] - 2026-12-14
+
+- #1283 - @apinonformoso - microvms: add CreateCheckpointFromImage (MDROP-961)
+- #1281 - @mollashammirbaig - feat(sandbox): add keep_alive exec list, attach, and kill
+
+## [1.255.0] - 2026-12-14
+
+- #1287 - @rmahato-code - hosted agents: add Session Upgrade types and methods
+- #1286 - @ddatta-do - fix VPC Subnets godo client
+- #1284 - @mdadhich-do - sandbox: add max_timeout_seconds, expires_at, and Update (PATCH)
+
+## [1.254.0] - 2026-12-10
+
+- #1280 - @abhinavkumar-lang - droplets: add ListPendingReclaim
+- #1278 - @bbatha - action gateway(godo): add endpoint administration fields (AR-4526)
+
+## [1.253.0] - 2026-12-08
+
+- #1205 - @pyadagiri-do - CON-14753: add MaxPodsPerNode to Kubernetes cluster create and get
+
+## [1.252.0] - 2026-12-07
+
+- #1271 - @mishraishika24-pixel - hosted agents: rename a session and toggle keep_warm in UpdateSession
+
+## [1.251.0] - 2026-12-07
+
+- #1267 - @kishlay-singh-DO - microvms: add registry credential to the create source
+
+## [1.250.0] - 2026-12-03
+
+- #1263 - @schakraborty-do - microvms: add entrypoint and command create overrides
+
+## [1.249.0] - 2026-12-01
+
+- #1221 - @anup-deka - Fix path injection
+
+## [1.248.0] - 2026-12-01
+
+- #1256 - @dmamidala-glitch - COBS-2050: add Insights log export client to godo
+
+## [1.247.0] - 2026-11-26
+
+- #1250 - @sanjaysingh916 - hosted agents: Changes.Skills and live skills updates in UpdateSessionConfig (MARSOHS-3133)
+- #1245 - @rak16 - microvms: add Fork and the fork_id and forked_from list filters (APICLI-5356)
+- #1251 - @mishraishika24-pixel - hosted agents: add Session.Mutability and document custom MCP server updates
+- #1248 - @BadhriDO - hosted agents: document switching a session's OAuth connection (MARSOHS-3106)
+
+## [1.246.0] - 2026-11-25
+
+- #1244 - @rishabhsingh-do - hosted agents: document and test live permissions updates in UpdateSessionConfig (MARSOHS-2938)
+- #1247 - @ldalbert - account: add is_trial to Account
+- #1243 - @RohithSangati - Append the detected AI agent to the User-Agent header
+- #1241 - @gane5hvarma - hosted agents: document URL-bound secret, egress and model session updates
+
+## [1.245.0] - 2026-11-23
+
+- #1240 - @kishlay-singh-DO - microvms: add PortForwardURL
+- #1218 - @jinyoungoh-public - Aidc 1782/add publicapi godo
+
+## [1.244.0] - 2026-11-19
+
+- #1237 - @hmooda-do - hosted agents: Document custom MCP servers and model/permissions rules for session updates
+- #1235 - @bbatha - action-gateway: add Tools.ListVersions
+
+## [1.243.0] - 2026-11-17
+
+- #1228 - @ldalbert - prepayment: add available_credit to PrepaymentStatus
+
+## [1.242.0] - 2026-11-17
+
+- #1206 - @sdharavath - hosted agents: decode trigger pause reason and waiting execution fields (MARSOHS-2624)
+
+## [1.241.0] - 2026-11-16
+
+- #1229 - @tgillam-do - Add Action Gateway provider credential APIs
+- #1227 - @rohinsuri - Add Insights logs opt-in to registry create
+
+## [1.240.0] - 2026-11-13
+
+- #1222 - @sk09-dev - hosted agents: trigger run-now, keep_session_awake, webhook event filter, list by session
+
+## [1.239.0] - 2026-11-12
+
+- #1220 - @hmooda-do - hosted agents: add UpdateSessionConfig for live session config updates
+
+## [1.238.0] - 2026-11-12
+
+- #1219 - @kwadhwa-source - microvms: add Update for name, tags, and auto_pause (MDROP-719)
+- #1209 - @amandhaw - hosted agents: say how a returned region slug is used
+
+## [1.237.0] - 2026-11-10
+
+- #1210 - @vsailokesh-lab - get, list catalog v2 api
+- #1186 - @achiang-do - feat(agentplatform): add turn_type for model evaluation metrics
+- #1212 - @bbatha - Add Action Gateway endpoint and endpoint version APIs
+- #1200 - @kgautam676 - Adding insights to kubernetes Create cluster type
+- #1199 - @amandhaw - hosted agents: add ListRegions
+
+## [1.236.0] - 2026-11-04
+
+- #1197 - @apinonformoso - microvms: add access token create, list, and revoke
+- #1207 - @DO-rrao - release v1.235.0
+- #1204 - @jkosanam - hosted agents: always encode resume_on_topoff on sessions (MARSOHS-2563)
+- #1201 - @adityasingh-beep - COBS-1891: Add Insights dashboard support
+
+## [1.235.0] - 2026-11-04
+
+- #1204 - @jkosanam - hosted agents: always encode resume_on_topoff on sessions (MARSOHS-2563)
+- #1201 - @adityasingh-beep - COBS-1891: Add Insights dashboard support
+
+## [1.234.0] - 2026-11-02
+
+- #1198 - @BadhriDO - hosted agents: add ReconnectConnection (AR-3404, MARSOHS-2177)
+- #1196 - @potturu-vamsi - Raise max model evaluation epochs to 10
+- #1194 - @kamleshsahu - hosted agents: add truncated to the stream state frame (MARSOHS-900)
+
+## [1.233.0] - 2026-10-26
+
+- #1185 - @aguan-hue - Fi 687 godo environment
+- #1192 - @nkurraDO - feat(MARSOHS-2085): expose region on Hosted Agents sessions and environments
+- #1191 - @kishlay-singh-DO - microvms: add UploadFile and DownloadFile
+- #1189 - @mishraishika24-pixel - hosted agents: use the /v2/harness-runtime path prefix
+- #1188 - @sgupta832 - microvms: add egress policy to MicroVM and create request (MDROP-608)
+
+## [1.232.0] - 2026-10-23
+
+- #1184 - @sauravk-digitalocean - fix(FI-649): change SignalsDialogue.ID from int64 to string
+
+## [1.231.0] - 2026-10-22
+
+- #1178 - @sanpj2292 - feat(MARSOHS-2336): rename the workspace size to SizeLimitGiB (size_limit_gib)
+
+## [1.230.0] - 2026-10-21
+
+- #1179 - @dmamidala-glitch - COBS-1696: Align Insights tracing wire contract
+- #1174 - @schakraborty-do - microvms: add URL add/remove and ingress opt-out
+
 ## [1.229.0] - 2026-10-19
 
 - #1173 - @potturu-vamsi - agent platform: remove MaxTokens from CandidateInferenceConfig

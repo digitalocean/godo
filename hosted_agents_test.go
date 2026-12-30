@@ -77,7 +77,7 @@ func TestHostedAgents_CreateSession(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPost)
 		var body HostedAgentSessionCreateRequest
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
@@ -108,7 +108,7 @@ func TestHostedAgents_CreateSession_WithOrigin(t *testing.T) {
 		},
 	}
 
-	mux.HandleFunc("/v2/agents/sessions", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions", func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodPost, r.Method)
 
 		var got HostedAgentSessionCreateRequest
@@ -155,7 +155,7 @@ func TestHostedAgents_CreateSession_DirectOmitsOrigin(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions", func(w http.ResponseWriter, r *http.Request) {
 		var raw map[string]json.RawMessage
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&raw))
 		_, hasOrigin := raw["origin"]
@@ -191,7 +191,7 @@ func TestHostedAgents_GetSession_WithOrigin(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions/sess-eval", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-eval", func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodGet, r.Method)
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{
@@ -326,6 +326,18 @@ func TestHostedAgentSession_DecodesPauseReason(t *testing.T) {
 	assert.Equal(t, HostedAgentSessionPauseReasonLowBalance, session.PauseReason)
 }
 
+func TestHostedAgentSession_DecodesTriggerPauseReason(t *testing.T) {
+	const sessionJSON = `{
+		"session_id": "sess-trigger",
+		"status": "SESSION_STATUS_PAUSED",
+		"pause_reason": "trigger"
+	}`
+
+	var session HostedAgentSession
+	require.NoError(t, json.Unmarshal([]byte(sessionJSON), &session))
+	assert.Equal(t, HostedAgentSessionPauseReasonTrigger, session.PauseReason)
+}
+
 // The API reserves the right to add reasons, so a value this client has no
 // constant for still has to survive decoding intact.
 func TestHostedAgentSession_KeepsUnknownPauseReasonVerbatim(t *testing.T) {
@@ -354,17 +366,23 @@ func TestHostedAgentSession_JSONOmitsEmptyPauseReason(t *testing.T) {
 	assert.NotContains(t, fields, "pause_reason")
 }
 
-func TestHostedAgentSession_JSONOmitsFalseResumeOnTopoff(t *testing.T) {
-	body, err := json.Marshal(&HostedAgentSession{
-		SessionID: "sess-no-topoff",
-		AgentKind: HostedAgentKindOpenCode,
-		Status:    HostedAgentSessionStatusReady,
-	})
+// MARSOHS-2563: a session whose consent was never granted, or was revoked,
+// must re-encode with resume_on_topoff: false rather than drop the key, even
+// though the server omits it.
+func TestHostedAgentSession_JSONEmitsFalseResumeOnTopoff(t *testing.T) {
+	var session HostedAgentSession
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"session_id": "sess-no-topoff",
+		"agent_kind": "AGENT_KIND_OPENCODE",
+		"status": "SESSION_STATUS_READY"
+	}`), &session))
+
+	body, err := json.Marshal(&session)
 	require.NoError(t, err)
 
 	var fields map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(body, &fields))
-	assert.NotContains(t, fields, "resume_on_topoff")
+	assert.JSONEq(t, "false", string(fields["resume_on_topoff"]))
 	assert.NotContains(t, fields, "sandbox_id")
 }
 
@@ -383,7 +401,7 @@ spec:
     template: coding
 `
 
-	mux.HandleFunc("/v2/agents/sessions", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPost)
 		assert.Equal(t, "application/x-yaml", r.Header.Get("Content-Type"))
 		assert.Empty(t, r.URL.Query().Get("openai_session_id"))
@@ -412,7 +430,7 @@ func TestHostedAgents_CreateSessionFromConfig(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPost)
 		// The config-backed path is selected by a JSON body carrying only
 		// name + config_id.
@@ -452,7 +470,7 @@ func TestHostedAgents_CreateSessionFromEnvironment(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPost)
 		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
 		var body HostedAgentSessionFromEnvironmentRequest
@@ -489,7 +507,7 @@ func TestHostedAgents_CreateSessionFromConfig_ResumeOnTopoff(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPost)
 		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
 		assert.Empty(t, r.URL.Query().Get("resume_on_topoff"), "config create sends consent in the JSON body, not as a query param")
@@ -541,7 +559,7 @@ func TestHostedAgents_UpdateSession(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions/sess-patch", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-patch", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPatch)
 		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
 		raw, err := io.ReadAll(r.Body)
@@ -580,7 +598,7 @@ func TestHostedAgents_UpdateSession_RevokesExplicitly(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions/sess-patch", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-patch", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPatch)
 		raw, err := io.ReadAll(r.Body)
 		require.NoError(t, err)
@@ -624,6 +642,65 @@ func TestHostedAgents_UpdateSession_Validation(t *testing.T) {
 			assert.Contains(t, err.Error(), "at least one field")
 		})
 	}
+}
+
+func TestHostedAgents_UpdateSession_RenamesAndCoolsDown(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-patch", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPatch)
+		raw, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"name":"renamed","keep_warm":false}`, string(raw))
+
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{
+			"session": {
+				"session_id": "sess-patch",
+				"name": "renamed",
+				"status": "SESSION_STATUS_READY"
+			}
+		}`)
+	})
+
+	name := "renamed"
+	keepWarm := false
+	session, _, err := client.HostedAgents.UpdateSession(ctx, "sess-patch", &HostedAgentSessionUpdateRequest{
+		Name:     &name,
+		KeepWarm: &keepWarm,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "renamed", session.Name)
+	assert.False(t, session.KeepWarm)
+}
+
+func TestHostedAgents_UpdateSession_KeepsWarm(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-patch", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPatch)
+		raw, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"keep_warm":true}`, string(raw))
+
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{
+			"session": {
+				"session_id": "sess-patch",
+				"status": "SESSION_STATUS_READY",
+				"keep_warm": true
+			}
+		}`)
+	})
+
+	keepWarm := true
+	session, _, err := client.HostedAgents.UpdateSession(ctx, "sess-patch", &HostedAgentSessionUpdateRequest{
+		KeepWarm: &keepWarm,
+	})
+	require.NoError(t, err)
+	assert.True(t, session.KeepWarm)
 }
 
 func TestHostedAgentSessionUpdateRequest_JSONOmitsUnsetFields(t *testing.T) {
@@ -676,7 +753,7 @@ spec:
       workspace_directory: /workspace
 `
 
-	mux.HandleFunc("/v2/agents/sessions", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPost)
 		assert.Equal(t, "application/x-yaml", r.Header.Get("Content-Type"))
 		assert.Equal(t, "sess_a91f3", r.URL.Query().Get("openai_session_id"))
@@ -707,7 +784,7 @@ func TestHostedAgents_CreateSessionFromManifest_ResumeOnTopoff(t *testing.T) {
 agent: opencode
 `
 
-	mux.HandleFunc("/v2/agents/sessions", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPost)
 		assert.Equal(t, "application/x-yaml", r.Header.Get("Content-Type"))
 		assert.Equal(t, "true", r.URL.Query().Get("resume_on_topoff"))
@@ -728,7 +805,7 @@ func TestHostedAgents_GetSession_OpenAIFields(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions/sess-openai-1", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-openai-1", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodGet)
 		fmt.Fprintf(w, `{"session":%s}`, hostedAgentOpenAISessionJSON)
 	})
@@ -745,7 +822,7 @@ func TestHostedAgents_ListSessions(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodGet)
 		assert.Equal(t, "SESSION_STATUS_READY", r.URL.Query().Get("status"))
 		assert.Equal(t, "25", r.URL.Query().Get("page_size"))
@@ -766,7 +843,7 @@ func TestHostedAgents_GetSession(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodGet)
 		fmt.Fprintf(w, `{"session":%s}`, hostedAgentSessionJSON)
 	})
@@ -777,11 +854,89 @@ func TestHostedAgents_GetSession(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 }
 
+// Every key is decoded and encoded under its own JSON name. Each case sends
+// one key set to true and expects only that field true, so a mistyped tag (the
+// key decodes to false) or a tag that points at another field (a different
+// field turns on) fails its case.
+func TestHostedAgents_GetSession_Mutability(t *testing.T) {
+	fields := []struct {
+		key string
+		set func(*HostedAgentSessionMutability)
+	}{
+		{"model", func(m *HostedAgentSessionMutability) { m.Model = true }},
+		{"env", func(m *HostedAgentSessionMutability) { m.Env = true }},
+		{"secrets", func(m *HostedAgentSessionMutability) { m.Secrets = true }},
+		{"tools", func(m *HostedAgentSessionMutability) { m.Tools = true }},
+		{"permissions", func(m *HostedAgentSessionMutability) { m.Permissions = true }},
+		{"egress", func(m *HostedAgentSessionMutability) { m.Egress = true }},
+		{"system_prompt", func(m *HostedAgentSessionMutability) { m.SystemPrompt = true }},
+		{"custom_tools", func(m *HostedAgentSessionMutability) { m.CustomTools = true }},
+		{"skills", func(m *HostedAgentSessionMutability) { m.Skills = true }},
+	}
+	for _, f := range fields {
+		t.Run(f.key, func(t *testing.T) {
+			setup()
+			defer teardown()
+
+			mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123", func(w http.ResponseWriter, r *http.Request) {
+				testMethod(t, r, http.MethodGet)
+				fmt.Fprintf(w, `{"session":{"session_id":"sess-abc123","mutability":{%q:true}}}`, f.key)
+			})
+
+			got, _, err := client.HostedAgents.GetSession(ctx, "sess-abc123")
+			require.NoError(t, err)
+			require.NotNil(t, got.Mutability)
+			var want HostedAgentSessionMutability
+			f.set(&want)
+			assert.Equal(t, want, *got.Mutability, "only %q is true", f.key)
+		})
+	}
+
+	t.Run("all true, unknown key ignored, round trip", func(t *testing.T) {
+		setup()
+		defer teardown()
+
+		const allTrue = `{"model":true,"env":true,"secrets":true,"tools":true,"permissions":true,"egress":true,"system_prompt":true,"custom_tools":true,"skills":true}`
+		mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123", func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `{"session":{"session_id":"sess-abc123","mutability":{"model":true,"env":true,"secrets":true,"tools":true,"permissions":true,"egress":true,"system_prompt":true,"custom_tools":true,"skills":true,"a_future_key":true}}}`)
+		})
+
+		got, _, err := client.HostedAgents.GetSession(ctx, "sess-abc123")
+		require.NoError(t, err)
+		require.NotNil(t, got.Mutability)
+		assert.Equal(t, HostedAgentSessionMutability{
+			Model: true, Env: true, Secrets: true, Tools: true, Permissions: true, Egress: true,
+			SystemPrompt: true, CustomTools: true, Skills: true,
+		}, *got.Mutability)
+
+		// The keys are always encoded under the same names, so a false is explicit.
+		raw, err := json.Marshal(got.Mutability)
+		require.NoError(t, err)
+		assert.JSONEq(t, allTrue, string(raw))
+		raw, err = json.Marshal(&HostedAgentSessionMutability{})
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"model":false,"env":false,"secrets":false,"tools":false,"permissions":false,"egress":false,"system_prompt":false,"custom_tools":false,"skills":false}`, string(raw))
+	})
+}
+
+func TestHostedAgents_GetSession_MutabilityAbsent(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"session":{"session_id":"sess-abc123"}}`)
+	})
+
+	got, _, err := client.HostedAgents.GetSession(ctx, "sess-abc123")
+	require.NoError(t, err)
+	assert.Nil(t, got.Mutability, "an older server omits it")
+}
+
 func TestHostedAgents_DestroySession(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodDelete)
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -795,7 +950,7 @@ func TestHostedAgents_PauseSession(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/pause", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/pause", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPost)
 		body, err := io.ReadAll(r.Body)
 		require.NoError(t, err)
@@ -812,7 +967,7 @@ func TestHostedAgents_ResumeSession(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/resume", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/resume", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPost)
 		body, err := io.ReadAll(r.Body)
 		require.NoError(t, err)
@@ -829,7 +984,7 @@ func TestHostedAgents_SendInput(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/input", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/input", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPost)
 		var body HostedAgentSendInputRequest
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
@@ -849,7 +1004,7 @@ func TestHostedAgents_ResolveHITL(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/hitl/req-001", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/hitl/req-001", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPost)
 		var body HostedAgentResolveHITLRequest
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
@@ -874,7 +1029,7 @@ func TestHostedAgents_SendInput_CarriesNativeFrame(t *testing.T) {
 
 	const frame = `{"jsonrpc":"2.0","method":"turn/start","params":{"model":"gpt-5","input":[{"type":"text","text":"fix the failing test"}]}}`
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/input", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/input", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPost)
 		raw, err := io.ReadAll(r.Body)
 		require.NoError(t, err)
@@ -902,7 +1057,7 @@ func TestHostedAgents_SendInput_OmitsNativeFrameWhenUnset(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/input", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/input", func(w http.ResponseWriter, r *http.Request) {
 		raw, err := io.ReadAll(r.Body)
 		require.NoError(t, err)
 		assert.NotContains(t, string(raw), "source_raw")
@@ -924,7 +1079,7 @@ func TestHostedAgents_ResolveHITL_CarriesNativeReply(t *testing.T) {
 
 	const reply = `{"id":7,"result":{"action":"accept","content":{"answer":"yes"}}}`
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/hitl/req-001", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/hitl/req-001", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPost)
 		var body HostedAgentResolveHITLRequest
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
@@ -951,7 +1106,7 @@ func TestHostedAgents_RelayRequest(t *testing.T) {
 		reply   = `{"jsonrpc":"2.0","id":3,"result":{}}`
 	)
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/request", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/request", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPost)
 		var body HostedAgentRelayRequest
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
@@ -977,7 +1132,7 @@ func TestHostedAgents_RelayRequest_ProtocolErrorIsANormalReply(t *testing.T) {
 
 	const rpcErr = `{"jsonrpc":"2.0","id":4,"error":{"code":-32601,"message":"method not found"}}`
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/request", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/request", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"source_raw":%q}`, base64.StdEncoding.EncodeToString([]byte(rpcErr)))
 	})
 
@@ -995,7 +1150,7 @@ func TestHostedAgents_RelayRequest_DeclinedMethodYieldsEmptyReply(t *testing.T) 
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/request", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/request", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{}`)
 	})
 
@@ -1019,7 +1174,7 @@ func TestHostedAgents_StreamSession(t *testing.T) {
 	// The live stream is served by the data plane at .../events, and the resume
 	// cursor rides in the standard Last-Event-ID header rather than a query
 	// parameter.
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/events", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/events", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodGet)
 		assert.Equal(t, "text/event-stream", r.Header.Get("Accept"))
 		assert.Equal(t, "ev-0", r.Header.Get("Last-Event-ID"))
@@ -1096,7 +1251,7 @@ func TestHostedAgents_StreamSession_IncludeRaw(t *testing.T) {
 
 	const native = `{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"delta":"hello"}}`
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/events", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/events", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodGet)
 		assert.Equal(t, "true", r.URL.Query().Get("include_raw"))
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -1135,7 +1290,7 @@ func TestHostedAgents_ListSessions_PageToken(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodGet)
 		assert.Equal(t, "cursor-abc", r.URL.Query().Get("page_token"))
 		fmt.Fprintf(w, `{"sessions":[],"next_page_token":"cursor-def"}`)
@@ -1154,7 +1309,7 @@ func TestHostedAgents_ListSessions_ByName(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodGet)
 		assert.Equal(t, "godo-fixture", r.URL.Query().Get("name"))
 		fmt.Fprintf(w, `{"sessions":[%s]}`, hostedAgentSessionJSON)
@@ -1174,7 +1329,7 @@ func TestHostedAgents_ExecInSandbox(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/sandbox/exec", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/sandbox/exec", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPost)
 		var body HostedAgentSandboxExecRequest
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
@@ -1195,7 +1350,7 @@ func TestHostedAgents_ListSandboxSizes(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions/sandbox/sizes", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sandbox/sizes", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodGet)
 		assert.Empty(t, r.URL.RawQuery)
 		fmt.Fprint(w, `{
@@ -1229,7 +1384,7 @@ func TestHostedAgents_StreamSession_ReplayOnly(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/events", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/events", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodGet)
 		assert.Equal(t, "true", r.URL.Query().Get("replay_only"))
 		assert.Equal(t, "ev-0", r.URL.Query().Get("replay_from"))
@@ -1262,7 +1417,7 @@ func TestHostedAgents_StreamSession_ReplayOnly_HistoryThenEOF(t *testing.T) {
 		second     = `{"event_id":"ev-2","run_id":"run-1","tenant_id":"42","session_id":"sess-abc123","timestamp":"2026-03-01T12:02:00Z","seq":2,"type":"run.completed","data":{}}`
 	)
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/events", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/events", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodGet)
 		assert.Equal(t, "true", r.URL.Query().Get("replay_only"))
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -1302,7 +1457,7 @@ func TestHostedAgents_StreamSession_HistoryPage(t *testing.T) {
 
 	const eventJSON = `{"event_id":"ev-7","run_id":"run-1","tenant_id":"42","session_id":"sess-abc123","timestamp":"2026-03-01T12:01:00Z","seq":7,"type":"run.token_delta","data":{"text":"older"}}`
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/events", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/events", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodGet)
 		q := r.URL.Query()
 		assert.Equal(t, "true", q.Get("replay_only"))
@@ -1337,7 +1492,7 @@ func TestHostedAgents_StreamSession_HistoryPageHasMoreFalse(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/events", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/events", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, ": has_more=false\n\n")
 	})
@@ -1358,7 +1513,7 @@ func TestHostedAgents_StreamSession_NoPagingParamsWhenUnset(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/events", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/events", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		assert.False(t, q.Has("before"))
 		assert.False(t, q.Has("limit"))
@@ -1387,7 +1542,7 @@ func TestHostedAgents_StreamSession_StreamState(t *testing.T) {
 
 	const frame = `{"event_id":"","run_id":"","tenant_id":"0","session_id":"sess-abc123","timestamp":"2026-03-01T12:00:00Z","seq":0,"type":"stream.state","data":{"state":"live","cursor":""}}`
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/events", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/events", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodGet)
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprintf(w, "event: stream.state\ndata: %s\n\n", frame)
@@ -1411,6 +1566,40 @@ func TestHostedAgents_StreamSession_StreamState(t *testing.T) {
 	require.NoError(t, json.Unmarshal(ev.Payload, &state))
 	assert.Equal(t, HostedAgentStreamStateLive, state.State)
 	assert.Empty(t, state.Cursor)
+	// The common case carries no marker at all, which is what makes the field
+	// safe to add: it decodes to the zero value on every frame written before
+	// the server set it.
+	assert.False(t, state.Truncated)
+}
+
+// TestHostedAgents_StreamSession_StreamStateTruncated pins the truncated marker
+// on a catching_up frame. The server omits it when false, so a replayed window
+// that skipped events is distinguishable from a complete one only by this
+// field; a renderer that drops it shows a transcript with a silent hole.
+func TestHostedAgents_StreamSession_StreamStateTruncated(t *testing.T) {
+	setup()
+	defer teardown()
+
+	const frame = `{"event_id":"","run_id":"","tenant_id":"0","session_id":"sess-abc123","timestamp":"2026-03-01T12:00:00Z","seq":0,"type":"stream.state","data":{"state":"catching_up","cursor":"","truncated":true}}`
+
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/events", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodGet)
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "event: stream.state\ndata: %s\n\n", frame)
+	})
+
+	stream, _, err := client.HostedAgents.StreamSession(ctx, "sess-abc123", nil)
+	require.NoError(t, err)
+	defer stream.Close()
+
+	require.True(t, stream.Next())
+	ev := stream.Current()
+	assert.Equal(t, HostedAgentEventKindStreamState, ev.Kind)
+
+	var state HostedAgentStreamState
+	require.NoError(t, json.Unmarshal(ev.Payload, &state))
+	assert.Equal(t, HostedAgentStreamStateCatchingUp, state.State)
+	assert.True(t, state.Truncated)
 }
 
 func TestHostedAgents_ValidationErrors(t *testing.T) {
@@ -1478,7 +1667,7 @@ func TestHostedAgents_UploadWorkspace(t *testing.T) {
 
 	const payload = "hello world"
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/workspace/upload", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/workspace/upload", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPost)
 		assert.Equal(t, "application/octet-stream", r.Header.Get("Content-Type"))
 		assert.Equal(t, "src/main.go", r.URL.Query().Get("path"))
@@ -1514,7 +1703,7 @@ func TestHostedAgents_DownloadWorkspace(t *testing.T) {
 	const payload = "the quick brown fox"
 	footer := workspaceDownloadFooter(payload)
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/workspace/download", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/workspace/download", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodGet)
 		assert.Equal(t, "notes.txt", r.URL.Query().Get("path"))
 		assert.Equal(t, "true", r.URL.Query().Get("as_archive"))
@@ -1549,7 +1738,7 @@ func TestHostedAgents_DownloadWorkspace_ChecksumMismatch(t *testing.T) {
 	const payload = "the quick brown fox"
 	badFooter := workspaceDownloadFooterPrefix + strings.Repeat("0", 64) + "\n"
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/workspace/download", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/workspace/download", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(payload + badFooter))
@@ -1572,7 +1761,7 @@ func TestHostedAgents_DownloadWorkspace_MissingFooter(t *testing.T) {
 
 	const payload = "partial data"
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/workspace/download", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/workspace/download", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(payload))
@@ -1596,7 +1785,7 @@ func TestHostedAgents_DownloadWorkspace_InvalidFooter(t *testing.T) {
 	const payload = "the quick brown fox"
 	invalidFooter := "NOTASHA1" + strings.Repeat("a", 64) + "\n"
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/workspace/download", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/workspace/download", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(payload + invalidFooter))
@@ -1620,7 +1809,7 @@ func TestHostedAgents_DownloadWorkspace_EmptyPayload(t *testing.T) {
 	const payload = ""
 	footer := workspaceDownloadFooter(payload)
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/workspace/download", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/workspace/download", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("X-Workspace-Size-Bytes", "0")
 		w.WriteHeader(http.StatusOK)
@@ -1669,7 +1858,7 @@ func TestHostedAgents_CreateWorkspaceTransfer_Upload(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/workspace/transfers", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/workspace/transfers", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPost)
 		var got HostedAgentWorkspaceTransferCreateRequest
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&got))
@@ -1711,7 +1900,7 @@ func TestHostedAgents_CreateWorkspaceTransfer_Download(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/workspace/transfers", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/workspace/transfers", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPost)
 		var got HostedAgentWorkspaceTransferCreateRequest
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&got))
@@ -1742,7 +1931,7 @@ func TestHostedAgents_CreateWorkspaceTransferPartUploadURLs(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/workspace/transfers/xfer-1/part-upload-urls", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/workspace/transfers/xfer-1/part-upload-urls", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPost)
 		var got HostedAgentWorkspaceTransferPartUploadURLsRequest
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&got))
@@ -1769,7 +1958,7 @@ func TestHostedAgents_CommitWorkspaceTransfer(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/workspace/transfers/xfer-1/commit", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/workspace/transfers/xfer-1/commit", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPost)
 		var got HostedAgentWorkspaceTransferCommitRequest
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&got))
@@ -1796,7 +1985,7 @@ func TestHostedAgents_GetWorkspaceTransfer(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/workspace/transfers/xfer-1", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/workspace/transfers/xfer-1", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodGet)
 		fmt.Fprint(w, `{
 			"transfer_id": "xfer-1",
@@ -1827,7 +2016,7 @@ func TestHostedAgents_CancelWorkspaceTransfer(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123/workspace/transfers/xfer-1/cancel", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123/workspace/transfers/xfer-1/cancel", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPost)
 		var got HostedAgentWorkspaceTransferCancelRequest
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&got))
@@ -1882,7 +2071,7 @@ func TestHostedAgents_GetSession_EmptyBody(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/sessions/sess-abc123", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-abc123", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{}`)
 	})
 
@@ -1895,7 +2084,7 @@ func TestHostedAgents_StartProviderAuth(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/auth/github", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/auth/github", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPost)
 		fmt.Fprint(w, `{
 			"provider": "github",
@@ -1924,7 +2113,7 @@ func TestHostedAgents_StartProviderAuth_AlreadyConnected(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/auth/github", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/auth/github", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPost)
 		fmt.Fprint(w, `{"provider":"github","status":"success"}`)
 	})
@@ -1940,7 +2129,7 @@ func TestHostedAgents_PollProviderAuth(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/auth/github/poll", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/auth/github/poll", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodGet)
 		assert.Equal(t, "https://cloud.digitalocean.com/api/v1/security/connectlinks/poll?token=def", r.URL.Query().Get("poll_url"))
 		fmt.Fprint(w, `{"provider":"github","status":"success","expires_at":"2036-08-10T10:44:32Z"}`)
@@ -1974,7 +2163,7 @@ func TestHostedAgents_ListConnections(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/auth/github/connections", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/auth/github/connections", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodGet)
 		assert.Equal(t, "alice", r.URL.Query().Get("user_id"))
 		assert.Equal(t, "active", r.URL.Query().Get("status"))
@@ -2033,7 +2222,7 @@ func TestHostedAgents_CreateConnection_Pending(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/auth/github/connections", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/auth/github/connections", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPost)
 		var body HostedAgentConnectionCreateRequest
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
@@ -2067,7 +2256,7 @@ func TestHostedAgents_CreateConnection_Active(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/auth/github/connections", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/auth/github/connections", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodPost)
 		fmt.Fprint(w, `{"connection":{"id":"c1","provider":"github","user_id":"alice","status":"active"}}`)
 	})
@@ -2082,7 +2271,7 @@ func TestHostedAgents_GetConnection(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/auth/github/connections/c1", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/auth/github/connections/c1", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodGet)
 		fmt.Fprint(w, `{"connection":{"id":"c1","provider":"github","user_id":"alice","status":"active","deletion_protected":true}}`)
 	})
@@ -2101,7 +2290,7 @@ func TestHostedAgents_DeleteConnection(t *testing.T) {
 	setup()
 	defer teardown()
 
-	mux.HandleFunc("/v2/agents/auth/github/connections/c1", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v2/harness-runtime/auth/github/connections/c1", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodDelete)
 		fmt.Fprint(w, `{"connection":{"id":"c1","provider":"github","user_id":"alice","status":"revoked"}}`)
 	})
@@ -2111,6 +2300,52 @@ func TestHostedAgents_DeleteConnection(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, "revoked", got.Connection.Status)
 	assert.False(t, got.Connection.DeletionProtected)
+}
+
+func TestHostedAgents_ReconnectConnection(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/harness-runtime/auth/github/connections/c1/reconnect", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPost)
+		// The API takes an empty JSON object; an empty body is not the same thing.
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{}`, string(body))
+		fmt.Fprint(w, `{
+			"connection": {"id": "c1", "provider": "github", "user_id": "alice", "status": "pending"},
+			"authorization": {
+				"status": "pending",
+				"connect_url": "https://cloud.digitalocean.com/security/connectlinks/confirm?token=abc",
+				"verification_code": "k5r2cprq",
+				"expires_at": "2036-08-10T10:44:32Z"
+			}
+		}`)
+	})
+
+	got, resp, err := client.HostedAgents.ReconnectConnection(ctx, "github", "c1")
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "c1", got.Connection.ID)
+	assert.Equal(t, "pending", got.Connection.Status)
+	require.NotNil(t, got.Authorization)
+	assert.Equal(t, "https://cloud.digitalocean.com/security/connectlinks/confirm?token=abc", got.Authorization.ConnectURL)
+	assert.Equal(t, "k5r2cprq", got.Authorization.VerificationCode)
+}
+
+func TestHostedAgents_ReconnectConnection_Active(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/harness-runtime/auth/github/connections/c1/reconnect", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPost)
+		fmt.Fprint(w, `{"connection":{"id":"c1","provider":"github","user_id":"alice","status":"active"}}`)
+	})
+
+	got, _, err := client.HostedAgents.ReconnectConnection(ctx, "github", "c1")
+	require.NoError(t, err)
+	assert.Equal(t, "active", got.Connection.Status)
+	assert.Nil(t, got.Authorization)
 }
 
 func TestHostedAgents_Connections_RequiredArgs(t *testing.T) {
@@ -2131,4 +2366,439 @@ func TestHostedAgents_Connections_RequiredArgs(t *testing.T) {
 
 	_, _, err = client.HostedAgents.DeleteConnection(ctx, "", "c1")
 	require.EqualError(t, err, "hosted agents: provider is required")
+
+	_, _, err = client.HostedAgents.ReconnectConnection(ctx, "", "c1")
+	require.EqualError(t, err, "hosted agents: provider is required")
+
+	_, _, err = client.HostedAgents.ReconnectConnection(ctx, "github", "")
+	require.EqualError(t, err, "hosted agents: connection id is required")
+}
+
+// The Harness Runtime API is served under /v2/harness-runtime. /v2/agents is
+// still accepted by the edge but is no longer what the client sends.
+func TestHostedAgentsAPIPrefix(t *testing.T) {
+	assert.Equal(t, "/v2/harness-runtime", hostedAgentsAPIPrefix)
+
+	for name, got := range map[string]string{
+		"sessions":          hostedAgentsSessionsBasePath,
+		"workspaces":        hostedAgentWorkspacesBasePath,
+		"templates":         hostedAgentsTemplatesBasePath,
+		"configs":           hostedAgentsConfigsBasePath,
+		"triggers":          hostedAgentTriggersBasePath,
+		"webhook-providers": hostedAgentWebhookProvidersPath,
+		"auth":              hostedAgentProviderAuthPath,
+	} {
+		assert.True(t, strings.HasPrefix(got, "/v2/harness-runtime/"+name), "%s: %s", name, got)
+		assert.NotContains(t, got, "/v2/agents", name)
+	}
+}
+
+func TestHostedAgents_CreateSessionFromEnvironment_RegionAndLocation(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/harness-runtime/sessions", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPost)
+		var body map[string]any
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		// The body region is a placement check: it must name the region of the
+		// host called, and is sent exactly as given.
+		assert.Equal(t, "mem1", body["region"])
+
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Location", "https://api-mem1.digitalocean.com/v2/agents/sessions/sess-mem1")
+		w.Header().Set("X-DO-Region", "mem1")
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{
+			"session": {
+				"session_id": "sess-mem1",
+				"name": "session-mem1",
+				"agent_kind": "AGENT_KIND_OPENCODE",
+				"status": "SESSION_STATUS_PROVISIONING",
+				"created_at": "2026-10-23T12:00:00Z",
+				"last_event_at": "2026-10-23T12:00:00Z",
+				"config_id": "019fb39c-14d9-7080-933e-b9b90e25acda",
+				"region": "mem1"
+			}
+		}`)
+	})
+
+	session, resp, err := client.HostedAgents.CreateSessionFromEnvironment(ctx, &HostedAgentSessionFromEnvironmentRequest{
+		Name:     "session-mem1",
+		ConfigID: "019fb39c-14d9-7080-933e-b9b90e25acda",
+		Region:   "mem1",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, session)
+	assert.Equal(t, http.StatusCreated, resp.StatusCode)
+	assert.Equal(t, "mem1", session.Region)
+	assert.Equal(t, "https://api-mem1.digitalocean.com/v2/agents/sessions/sess-mem1", session.Location,
+		"Location is lifted off the create response so callers follow up on the owning region's host")
+	assert.Equal(t, "mem1", resp.Header.Get("X-DO-Region"), "the serving region header stays reachable on the Response")
+}
+
+func TestHostedAgents_CreateSessionFromEnvironment_NoRegionIsOmitted(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/harness-runtime/sessions", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPost)
+		var body map[string]any
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		// No region given: the key is absent, so a server that rejects unknown
+		// or empty fields, and a team not on the regional rollout, see today's
+		// body byte for byte.
+		_, present := body["region"]
+		assert.False(t, present, "an empty Region must not be sent")
+
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{
+			"session": {
+				"session_id": "sess-default",
+				"name": "session-default",
+				"agent_kind": "AGENT_KIND_OPENCODE",
+				"status": "SESSION_STATUS_PROVISIONING",
+				"created_at": "2026-10-23T12:00:00Z",
+				"last_event_at": "2026-10-23T12:00:00Z"
+			}
+		}`)
+	})
+
+	session, resp, err := client.HostedAgents.CreateSessionFromEnvironment(ctx, &HostedAgentSessionFromEnvironmentRequest{
+		Name:     "session-default",
+		ConfigID: "019fb39c-14d9-7080-933e-b9b90e25acda",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Empty(t, session.Region, "the region-less path returns no region")
+	assert.Empty(t, session.Location, "no Location header, no Location")
+}
+
+func TestHostedAgentsRegionalBaseURL(t *testing.T) {
+	assert.Equal(t, "https://api-mem1.digitalocean.com/", HostedAgentsRegionalBaseURL("mem1"))
+	assert.Equal(t, "https://api-ric1.digitalocean.com/", HostedAgentsRegionalBaseURL(" RIC1 "))
+	assert.Equal(t, defaultBaseURL, HostedAgentsRegionalBaseURL(""), "no region means the region-less default host")
+
+	c, err := New(nil, SetBaseURL(HostedAgentsRegionalBaseURL("mem1")))
+	require.NoError(t, err)
+	assert.Equal(t, "https://api-mem1.digitalocean.com/", c.BaseURL.String(), "the helper returns what SetBaseURL accepts")
+}
+
+func TestHostedAgents_UpdateSessionConfig(t *testing.T) {
+	setup()
+	defer teardown()
+
+	const manifest = "tools:\n  - do.actions:\n      tools: [toolbelt:read-only@1]\n"
+
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-cfg", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPatch)
+		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
+		raw, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"manifest_yaml":"tools:\n  - do.actions:\n      tools: [toolbelt:read-only@1]\n"}`, string(raw))
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		fmt.Fprint(w, `{
+			"session": {
+				"session_id": "sess-cfg",
+				"agent_kind": "AGENT_KIND_HERMES",
+				"status": "SESSION_STATUS_UPDATING",
+				"update": {
+					"update_id": "upd-1",
+					"session_id": "sess-cfg",
+					"kind": "update",
+					"state": "APPLYING",
+					"sections": ["tools"],
+					"changes": {"tools": {"added": ["do.actions"]}},
+					"started_at": "2026-11-11T12:00:00Z"
+				}
+			},
+			"outcome": "ACCEPTED",
+			"warnings": ["heads up"]
+		}`)
+	})
+
+	got, resp, err := client.HostedAgents.UpdateSessionConfig(ctx, "sess-cfg", &HostedAgentSessionConfigUpdateRequest{ManifestYAML: manifest})
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusAccepted, resp.StatusCode)
+	assert.Equal(t, HostedAgentSessionConfigUpdateOutcomeAccepted, got.Outcome)
+	assert.Equal(t, []string{"heads up"}, got.Warnings)
+	assert.Equal(t, HostedAgentSessionStatusUpdating, got.Session.Status)
+	require.NotNil(t, got.Session.Update)
+	assert.Equal(t, HostedAgentSessionConfigUpdateStateApplying, got.Session.Update.State)
+	assert.Equal(t, HostedAgentSessionConfigUpdateKindUpdate, got.Session.Update.Kind)
+	assert.Equal(t, []string{"do.actions"}, got.Session.Update.Changes.Tools.Added)
+}
+
+func TestHostedAgents_UpdateSessionConfig_Permissions(t *testing.T) {
+	setup()
+	defer teardown()
+
+	const manifest = "permissions:\n  default: ask\n  rules:\n    - tool: bash\n      match:\n        command: \"rm -rf *\"\n      action: deny\n    - tool: do.actions/exa_web_search\n      action: allow\n"
+
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-cfg", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPatch)
+		var body map[string]string
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		assert.Equal(t, map[string]string{"manifest_yaml": manifest}, body)
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		fmt.Fprint(w, `{"session":{"session_id":"sess-cfg","status":"SESSION_STATUS_UPDATING","update":{"update_id":"upd-2","state":"APPLYING","sections":["permissions"],"changes":{"permissions":{"default":"ask","rules":{"added":["bash \"rm -rf *\""],"changed":["do.actions/exa_web_search"]}}}}},"outcome":"ACCEPTED"}`)
+	})
+
+	got, _, err := client.HostedAgents.UpdateSessionConfig(ctx, "sess-cfg", &HostedAgentSessionConfigUpdateRequest{ManifestYAML: manifest})
+	require.NoError(t, err)
+	assert.Equal(t, HostedAgentSessionConfigUpdateOutcomeAccepted, got.Outcome)
+	assert.Equal(t, []string{"permissions"}, got.Session.Update.Sections)
+	perms := got.Session.Update.Changes.Permissions
+	require.NotNil(t, perms)
+	require.NotNil(t, perms.Default)
+	assert.Equal(t, "ask", *perms.Default)
+	assert.Equal(t, []string{`bash "rm -rf *"`}, perms.Rules.Added)
+	assert.Equal(t, []string{"do.actions/exa_web_search"}, perms.Rules.Changed)
+}
+
+func TestHostedAgents_UpdateSessionConfig_PermissionsRefused(t *testing.T) {
+	setup()
+	defer teardown()
+
+	const msg = `permissions can't change live on hermes for: bash rule \"rm -rf *\" (only do.actions allow/deny rules and an allow or deny default action can change on this agent). Remove these changes and send the update again (update_unsupported)`
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-cfg", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		fmt.Fprintf(w, `{"id":"conflict","message":"%s"}`, msg)
+	})
+
+	_, resp, err := client.HostedAgents.UpdateSessionConfig(ctx, "sess-cfg", &HostedAgentSessionConfigUpdateRequest{ManifestYAML: "permissions:\n  rules:\n    - tool: bash\n      match: {command: \"rm -rf *\"}\n      action: deny\n"})
+	require.Error(t, err)
+	assert.Equal(t, http.StatusConflict, resp.StatusCode)
+	assert.Contains(t, err.Error(), `permissions can't change live on hermes for: bash rule "rm -rf *"`)
+	assert.Contains(t, err.Error(), "(update_unsupported)")
+}
+
+func TestHostedAgents_UpdateSessionConfig_Skills(t *testing.T) {
+	setup()
+	defer teardown()
+
+	const manifest = "skills:\n  - name: release-checklist\n    description: Use when preparing a release.\n    instructions: |\n      1. Bump the version.\n      2. Tag the release.\n    allowed_tools: [bash]\n"
+
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-cfg", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPatch)
+		var body map[string]string
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		assert.Equal(t, map[string]string{"manifest_yaml": manifest}, body)
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		fmt.Fprint(w, `{"session":{"session_id":"sess-cfg","status":"SESSION_STATUS_UPDATING","update":{"update_id":"upd-3","state":"APPLYING","sections":["skills"],"changes":{"skills":{"added":["release-checklist"],"removed":["code-review"],"changed":["triage"]}}}},"outcome":"ACCEPTED"}`)
+	})
+
+	got, _, err := client.HostedAgents.UpdateSessionConfig(ctx, "sess-cfg", &HostedAgentSessionConfigUpdateRequest{ManifestYAML: manifest})
+	require.NoError(t, err)
+	assert.Equal(t, HostedAgentSessionConfigUpdateOutcomeAccepted, got.Outcome)
+	assert.Equal(t, []string{"skills"}, got.Session.Update.Sections)
+	skills := got.Session.Update.Changes.Skills
+	require.NotNil(t, skills)
+	assert.Equal(t, []string{"release-checklist"}, skills.Added)
+	assert.Equal(t, []string{"code-review"}, skills.Removed)
+	assert.Equal(t, []string{"triage"}, skills.Changed)
+}
+
+func TestHostedAgents_UpdateSessionConfig_SkillsRefused(t *testing.T) {
+	setup()
+	defer teardown()
+
+	const msg = "skills cannot be updated on a running hermes session (update_unsupported); create a new session to change skills"
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-cfg", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		fmt.Fprintf(w, `{"id":"conflict","message":"%s"}`, msg)
+	})
+
+	_, resp, err := client.HostedAgents.UpdateSessionConfig(ctx, "sess-cfg", &HostedAgentSessionConfigUpdateRequest{ManifestYAML: "skills: []\n"})
+	require.Error(t, err)
+	assert.Equal(t, http.StatusConflict, resp.StatusCode)
+	assert.Contains(t, err.Error(), msg)
+}
+
+// An agent that refuses the new skills ends the update FAILED with
+// update_failed, reverted, and the session keeps its previous skills.
+func TestHostedAgentSession_DecodesSkillsUpdateFailure(t *testing.T) {
+	var s HostedAgentSession
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"session_id":"s","status":"SESSION_STATUS_READY",
+		"config_drifted":true,
+		"config_diff":{"skills":{"added":["triage"]}},
+		"update":{"update_id":"u","state":"FAILED","error":"update_failed","reverted":true,"sections":["skills"],"changes":{"skills":{"added":["release-checklist"]}},"detail":"the agent could not take the new skills"}
+	}`), &s))
+	assert.Equal(t, []string{"triage"}, s.ConfigDiff.Skills.Added)
+	assert.Equal(t, HostedAgentSessionConfigUpdateStateFailed, s.Update.State)
+	assert.Equal(t, HostedAgentSessionConfigUpdateErrorUpdateFailed, s.Update.Error)
+	assert.True(t, s.Update.Reverted)
+	assert.Equal(t, []string{"release-checklist"}, s.Update.Changes.Skills.Added)
+}
+
+func TestHostedAgents_UpdateSessionConfig_Unchanged(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-cfg", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPatch)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"session":{"session_id":"sess-cfg","status":"SESSION_STATUS_READY"},"outcome":"UNCHANGED"}`)
+	})
+
+	got, resp, err := client.HostedAgents.UpdateSessionConfig(ctx, "sess-cfg", &HostedAgentSessionConfigUpdateRequest{ManifestYAML: "tools: []\n"})
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, HostedAgentSessionConfigUpdateOutcomeUnchanged, got.Outcome)
+	assert.Nil(t, got.Session.Update)
+}
+
+func TestHostedAgents_UpdateSessionConfig_URLBoundAndEgressChanges(t *testing.T) {
+	setup()
+	defer teardown()
+
+	manifest := "secrets:\n  JIRA_API_TOKEN:\n    value: v\n    url: https://example.atlassian.net/rest/api/3\negress:\n  allow_hosts: [example.atlassian.net]\n"
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-cfg", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPatch)
+		var body map[string]any
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		assert.Equal(t, manifest, body["manifest_yaml"])
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		fmt.Fprint(w, `{
+			"session": {
+				"session_id": "sess-cfg",
+				"status": "SESSION_STATUS_UPDATING",
+				"update": {
+					"update_id": "u1",
+					"state": "APPLYING",
+					"sections": ["secrets", "egress"],
+					"changes": {
+						"secrets": {"changed": ["JIRA_API_TOKEN"]},
+						"egress": {"mode": "allowlist", "added": ["example.atlassian.net"], "removed": ["203.0.113.10"]}
+					}
+				}
+			},
+			"outcome": "ACCEPTED"
+		}`)
+	})
+
+	got, _, err := client.HostedAgents.UpdateSessionConfig(ctx, "sess-cfg", &HostedAgentSessionConfigUpdateRequest{ManifestYAML: manifest})
+	require.NoError(t, err)
+	require.NotNil(t, got.Session.Update)
+	ch := got.Session.Update.Changes
+	require.NotNil(t, ch)
+	assert.Equal(t, []string{"JIRA_API_TOKEN"}, ch.Secrets.Changed)
+	assert.Equal(t, &HostedAgentSessionConfigEgressChanges{
+		Mode:    "allowlist",
+		Added:   []string{"example.atlassian.net"},
+		Removed: []string{"203.0.113.10"},
+	}, ch.Egress)
+}
+
+func TestHostedAgents_UpdateSessionConfig_Validation(t *testing.T) {
+	setup()
+	defer teardown()
+
+	_, _, err := client.HostedAgents.UpdateSessionConfig(ctx, "", &HostedAgentSessionConfigUpdateRequest{ManifestYAML: "tools: []"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "session id is required")
+
+	for name, update := range map[string]*HostedAgentSessionConfigUpdateRequest{
+		"nil request": nil,
+		"empty body":  {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := client.HostedAgents.UpdateSessionConfig(ctx, "sess-cfg", update)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "manifest yaml or reasoning effort is required")
+		})
+	}
+}
+
+func TestHostedAgents_UpdateSessionConfig_ErrorStatus(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/harness-runtime/sessions/sess-cfg", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		fmt.Fprint(w, `{"id":"unprocessable_entity","message":"requires_new_session: model change"}`)
+	})
+
+	_, resp, err := client.HostedAgents.UpdateSessionConfig(ctx, "sess-cfg", &HostedAgentSessionConfigUpdateRequest{ManifestYAML: "env: {}"})
+	require.Error(t, err)
+	assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode)
+	assert.Contains(t, err.Error(), "requires_new_session")
+}
+
+func TestHostedAgentSession_DecodesConfigFields(t *testing.T) {
+	var s HostedAgentSession
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"session_id":"s","status":"SESSION_STATUS_READY",
+		"config_drifted":true,
+		"config_diff":{"env":{"changed":["FOO"]},"secrets":{"removed":["KEY"]}},
+		"manifest":{"tools":[]},
+		"update":{"update_id":"u","state":"FAILED","error":"update_failed","reverted":true,"detail":"boom","started_at":"2026-11-11T12:00:00Z","finished_at":"2026-11-11T12:01:00Z"}
+	}`), &s))
+	assert.True(t, s.ConfigDrifted)
+	assert.Equal(t, []string{"FOO"}, s.ConfigDiff.Env.Changed)
+	assert.Equal(t, []string{"KEY"}, s.ConfigDiff.Secrets.Removed)
+	assert.JSONEq(t, `{"tools":[]}`, string(s.Manifest))
+	assert.Equal(t, HostedAgentSessionConfigUpdateStateFailed, s.Update.State)
+	assert.True(t, s.Update.Reverted)
+	assert.Equal(t, "boom", s.Update.Detail)
+}
+
+func TestHostedAgents_UpdateSessionConfig_ReasoningEffort(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		effort string
+		body   string
+	}{
+		{"set", "high", `{"reasoning_effort":"high"}`},
+		{"clear", "", `{"reasoning_effort":""}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setup()
+			defer teardown()
+
+			mux.HandleFunc("/v2/harness-runtime/sessions/sess-cfg", func(w http.ResponseWriter, r *http.Request) {
+				testMethod(t, r, http.MethodPatch)
+				raw, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				assert.JSONEq(t, tc.body, string(raw), "the effort travels alone")
+
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusAccepted)
+				fmt.Fprint(w, `{"session": {"session_id": "sess-cfg", "status": "SESSION_STATUS_UPDATING"}, "outcome": "ACCEPTED"}`)
+			})
+
+			effort := tc.effort
+			got, resp, err := client.HostedAgents.UpdateSessionConfig(ctx, "sess-cfg", &HostedAgentSessionConfigUpdateRequest{ReasoningEffort: &effort})
+			require.NoError(t, err)
+			assert.Equal(t, http.StatusAccepted, resp.StatusCode)
+			assert.Equal(t, HostedAgentSessionConfigUpdateOutcomeAccepted, got.Outcome)
+		})
+	}
+}
+
+func TestHostedAgents_UpdateSessionConfig_NeedsExactlyOneOfManifestOrEffort(t *testing.T) {
+	setup()
+	defer teardown()
+
+	effort := "high"
+	for name, req := range map[string]*HostedAgentSessionConfigUpdateRequest{
+		"nil request": nil,
+		"empty":       {},
+		"both":        {ManifestYAML: "env: {}\n", ReasoningEffort: &effort},
+	} {
+		_, resp, err := client.HostedAgents.UpdateSessionConfig(ctx, "sess-cfg", req)
+		require.Error(t, err, name)
+		assert.Nil(t, resp, "%s: no request is sent", name)
+	}
 }

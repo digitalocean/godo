@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
 const (
 	gradientBasePath                         = "/v2/gen-ai/agents"
 	agentModelBasePath                       = "/v2/gen-ai/models"
+	modelCatalogV2BasePath                   = agentModelBasePath + "/catalog_v2"
 	inferenceRoutersBasePath                 = agentModelBasePath + "/routers"
 	inferenceRouterTaskPresetsPath           = inferenceRoutersBasePath + "/tasks/presets"
 	datacenterRegionsPath                    = "/v2/gen-ai/regions"
@@ -239,6 +241,8 @@ type AgentPlatformService interface {
 	ListAvailableModels(context.Context, *ListOptions) ([]*Model, *Response, error)
 	SearchModels(context.Context, string) ([]string, *Response, error)
 	GetModelByUUID(context.Context, string) (*Model, *Response, error)
+	ListModelCatalogV2(context.Context, *ModelCatalogV2ListOptions) (*ModelCatalogV2List, *Response, error)
+	GetModelCatalogCardV2(context.Context, string, string) (*ModelCatalogEntryV2, *Response, error)
 	ListDatacenterRegions(context.Context, *bool, *bool) ([]*DatacenterRegions, *Response, error)
 	ListCustomModels(ctx context.Context, opt *CustomModelListOptions) (*CustomModelListResponse, *Response, error)
 	GetCustomModel(ctx context.Context, uuid string) (*CustomModel, *Response, error)
@@ -260,6 +264,7 @@ type AgentPlatformService interface {
 	ListModelEvaluationRuns(ctx context.Context, opt *ModelEvaluationRunListOptions) (*ModelEvaluationRunListResponse, *Response, error)
 	ListModelEvaluationPresets(ctx context.Context) (*ModelEvaluationPresetListResponse, *Response, error)
 	ListModelEvaluationMetrics(ctx context.Context) (*ModelEvaluationMetricListResponse, *Response, error)
+	ListModelEvaluationMetricsWithOptions(ctx context.Context, opt *ModelEvaluationMetricListOptions) (*ModelEvaluationMetricListResponse, *Response, error)
 	ListEvaluationDatasets(ctx context.Context, opt *EvaluationDatasetListOptions) (*EvaluationDatasetListResponse, *Response, error)
 	CreateEvaluationDataset(ctx context.Context, createRequest *CreateEvaluationDatasetRequest) (*CreateEvaluationDatasetResponse, *Response, error)
 	DeleteEvaluationDataset(ctx context.Context, datasetUUID string) (*EvaluationDatasetDeleteResponse, *Response, error)
@@ -579,6 +584,15 @@ const (
 	EvaluationMetricSourceCustom      EvaluationMetricSource = "EVALUATION_METRIC_SOURCE_CUSTOM"
 )
 
+// EvaluationMetricTurnType is whether a metric applies to single-turn or multi-turn inputs.
+type EvaluationMetricTurnType string
+
+const (
+	EvaluationMetricTurnTypeUnspecified EvaluationMetricTurnType = "EVALUATION_METRIC_TURN_TYPE_UNSPECIFIED"
+	EvaluationMetricTurnTypeSingleTurn  EvaluationMetricTurnType = "EVALUATION_METRIC_TURN_TYPE_SINGLE_TURN"
+	EvaluationMetricTurnTypeMultiTurn   EvaluationMetricTurnType = "EVALUATION_METRIC_TURN_TYPE_MULTI_TURN"
+)
+
 // Workspace represents a workspace containing agents and evaluation test cases.
 type Workspace struct {
 	UUID                string                `json:"uuid,omitempty"`
@@ -631,15 +645,17 @@ type EvaluationMetric struct {
 	Source            EvaluationMetricSource            `json:"source,omitempty"`
 	CustomEvalConfig  *CustomEvaluationMetricConfig     `json:"custom_eval_config,omitempty"`
 	AssociatedPresets []AssociatedModelEvaluationPreset `json:"associated_presets,omitempty"`
+	TurnType          EvaluationMetricTurnType          `json:"turn_type,omitempty"`
 }
 
 // CustomEvaluationMetricConfig represents the LLM-as-judge scoring configuration for custom evaluation metrics.
 type CustomEvaluationMetricConfig struct {
-	RequiresGroundTruth bool       `json:"requires_ground_truth,omitempty"`
-	ScoringPrompt       string     `json:"scoring_prompt,omitempty"`
-	CreatedAt           *Timestamp `json:"created_at,omitempty"`
-	UpdatedAt           *Timestamp `json:"updated_at,omitempty"`
-	DeletedAt           *Timestamp `json:"deleted_at,omitempty"`
+	RequiresGroundTruth bool                     `json:"requires_ground_truth,omitempty"`
+	ScoringPrompt       string                   `json:"scoring_prompt,omitempty"`
+	TurnType            EvaluationMetricTurnType `json:"turn_type,omitempty"`
+	CreatedAt           *Timestamp               `json:"created_at,omitempty"`
+	UpdatedAt           *Timestamp               `json:"updated_at,omitempty"`
+	DeletedAt           *Timestamp               `json:"deleted_at,omitempty"`
 }
 
 // AssociatedModelEvaluationPreset identifies a saved model evaluation preset that references a custom metric.
@@ -1235,7 +1251,7 @@ func (s *AgentPlatformServiceOp) CreateAgent(ctx context.Context, create *AgentC
 
 // ListAgentAPIKeys retrieves list of API Keys associated with the specified Agent Platform agent
 func (s *AgentPlatformServiceOp) ListAgentAPIKeys(ctx context.Context, agentId string, opt *ListOptions) ([]*ApiKeyInfo, *Response, error) {
-	path := fmt.Sprintf("%s/%s/api_keys", gradientBasePath, agentId)
+	path := fmt.Sprintf("%s/%s/api_keys", gradientBasePath, url.PathEscape(agentId))
 	req, err := s.client.NewRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, nil, err
@@ -1259,7 +1275,7 @@ func (s *AgentPlatformServiceOp) ListAgentAPIKeys(ctx context.Context, agentId s
 
 // CreateAgentAPIKey creates a new API key for the specified Agent Platform agent
 func (s *AgentPlatformServiceOp) CreateAgentAPIKey(ctx context.Context, agentId string, createRequest *AgentAPIKeyCreateRequest) (*ApiKeyInfo, *Response, error) {
-	path := fmt.Sprintf("%s/%s/api_keys", gradientBasePath, agentId)
+	path := fmt.Sprintf("%s/%s/api_keys", gradientBasePath, url.PathEscape(agentId))
 
 	createRequest.AgentUuid = agentId
 
@@ -1279,7 +1295,7 @@ func (s *AgentPlatformServiceOp) CreateAgentAPIKey(ctx context.Context, agentId 
 
 // UpdateAgentAPIKey updates an existing API key for the specified Agent Platform agent
 func (s *AgentPlatformServiceOp) UpdateAgentAPIKey(ctx context.Context, agentId, apiKeyId string, updateRequest *AgentAPIKeyUpdateRequest) (*ApiKeyInfo, *Response, error) {
-	path := fmt.Sprintf("%s/%s/api_keys/%s", gradientBasePath, agentId, apiKeyId)
+	path := fmt.Sprintf("%s/%s/api_keys/%s", gradientBasePath, url.PathEscape(agentId), url.PathEscape(apiKeyId))
 
 	updateRequest.AgentUuid = agentId
 
@@ -1299,7 +1315,7 @@ func (s *AgentPlatformServiceOp) UpdateAgentAPIKey(ctx context.Context, agentId,
 
 // DeleteAgentAPIKey deletes an existing API key for the specified Agent Platform agent
 func (s *AgentPlatformServiceOp) DeleteAgentAPIKey(ctx context.Context, agentId, apiKeyId string) (*ApiKeyInfo, *Response, error) {
-	path := fmt.Sprintf("%s/%s/api_keys/%s", gradientBasePath, agentId, apiKeyId)
+	path := fmt.Sprintf("%s/%s/api_keys/%s", gradientBasePath, url.PathEscape(agentId), url.PathEscape(apiKeyId))
 
 	req, err := s.client.NewRequest(ctx, http.MethodDelete, path, nil)
 	if err != nil {
@@ -1317,7 +1333,7 @@ func (s *AgentPlatformServiceOp) DeleteAgentAPIKey(ctx context.Context, agentId,
 
 // RegenerateAgentAPIKey regenerates an API key for the specified Agent Platform agent
 func (s *AgentPlatformServiceOp) RegenerateAgentAPIKey(ctx context.Context, agentId, apiKeyId string) (*ApiKeyInfo, *Response, error) {
-	path := fmt.Sprintf("%s/%s/api_keys/%s/regenerate", gradientBasePath, agentId, apiKeyId)
+	path := fmt.Sprintf("%s/%s/api_keys/%s/regenerate", gradientBasePath, url.PathEscape(agentId), url.PathEscape(apiKeyId))
 
 	req, err := s.client.NewRequest(ctx, http.MethodPut, path, nil)
 	if err != nil {
@@ -1335,7 +1351,7 @@ func (s *AgentPlatformServiceOp) RegenerateAgentAPIKey(ctx context.Context, agen
 
 // GetAgent returns the details of an Agent Platform Agent based on the Agent UUID
 func (s *AgentPlatformServiceOp) GetAgent(ctx context.Context, id string) (*Agent, *Response, error) {
-	path := fmt.Sprintf("%s/%s", gradientBasePath, id)
+	path := fmt.Sprintf("%s/%s", gradientBasePath, url.PathEscape(id))
 
 	req, err := s.client.NewRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
@@ -1353,7 +1369,7 @@ func (s *AgentPlatformServiceOp) GetAgent(ctx context.Context, id string) (*Agen
 
 // UpdateAgent function updates an Agent Platform Agent properties for the given UUID
 func (s *AgentPlatformServiceOp) UpdateAgent(ctx context.Context, id string, update *AgentUpdateRequest) (*Agent, *Response, error) {
-	path := fmt.Sprintf("%s/%s", gradientBasePath, id)
+	path := fmt.Sprintf("%s/%s", gradientBasePath, url.PathEscape(id))
 	req, err := s.client.NewRequest(ctx, http.MethodPut, path, update)
 	if err != nil {
 		return nil, nil, err
@@ -1370,7 +1386,7 @@ func (s *AgentPlatformServiceOp) UpdateAgent(ctx context.Context, id string, upd
 
 // DeleteAgent function deletes an Agent Platform Agent by its corresponding UUID
 func (s *AgentPlatformServiceOp) DeleteAgent(ctx context.Context, id string) (*Agent, *Response, error) {
-	path := fmt.Sprintf("%s/%s", gradientBasePath, id)
+	path := fmt.Sprintf("%s/%s", gradientBasePath, url.PathEscape(id))
 	req, err := s.client.NewRequest(ctx, http.MethodDelete, path, nil)
 	if err != nil {
 		return nil, nil, err
@@ -1387,7 +1403,7 @@ func (s *AgentPlatformServiceOp) DeleteAgent(ctx context.Context, id string) (*A
 
 // UpdateAgentVisibility function updates an Agent Platform Agent status by changing visibility to public or private.
 func (s *AgentPlatformServiceOp) UpdateAgentVisibility(ctx context.Context, id string, update *AgentVisibilityUpdateRequest) (*Agent, *Response, error) {
-	path := fmt.Sprintf("%s/%s/deployment_visibility", gradientBasePath, id)
+	path := fmt.Sprintf("%s/%s/deployment_visibility", gradientBasePath, url.PathEscape(id))
 	req, err := s.client.NewRequest(ctx, http.MethodPut, path, update)
 	if err != nil {
 		return nil, nil, err
@@ -1466,7 +1482,7 @@ func (s *AgentPlatformServiceOp) ListIndexingJobs(ctx context.Context, opt *List
 
 // ListIndexingJobDataSources returns the data sources for a specific indexing job
 func (s *AgentPlatformServiceOp) ListIndexingJobDataSources(ctx context.Context, indexingJobUUID string) (*IndexingJobDataSourcesResponse, *Response, error) {
-	path := fmt.Sprintf(IndexingJobDataSourcesPath, indexingJobUUID)
+	path := fmt.Sprintf(IndexingJobDataSourcesPath, url.PathEscape(indexingJobUUID))
 	req, err := s.client.NewRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, nil, err
@@ -1483,7 +1499,7 @@ func (s *AgentPlatformServiceOp) ListIndexingJobDataSources(ctx context.Context,
 
 // GetIndexingJob retrieves the status of a specific indexing job for a knowledge base
 func (s *AgentPlatformServiceOp) GetIndexingJob(ctx context.Context, indexingJobUUID string) (*IndexingJobResponse, *Response, error) {
-	path := fmt.Sprintf(IndexingJobByIDPath, indexingJobUUID)
+	path := fmt.Sprintf(IndexingJobByIDPath, url.PathEscape(indexingJobUUID))
 	req, err := s.client.NewRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, nil, err
@@ -1500,7 +1516,7 @@ func (s *AgentPlatformServiceOp) GetIndexingJob(ctx context.Context, indexingJob
 
 // CancelIndexingJob cancels a specific indexing job for a knowledge base
 func (s *AgentPlatformServiceOp) CancelIndexingJob(ctx context.Context, indexingJobUUID string) (*IndexingJobResponse, *Response, error) {
-	path := fmt.Sprintf(IndexingJobCancelPath, indexingJobUUID)
+	path := fmt.Sprintf(IndexingJobCancelPath, url.PathEscape(indexingJobUUID))
 
 	// Create the request payload
 	cancelRequest := &CancelIndexingJobRequest{
@@ -1566,7 +1582,7 @@ func (s *AgentPlatformServiceOp) CreateKnowledgeBase(ctx context.Context, knowle
 // List Data Sources for a Knowledge Base
 func (s *AgentPlatformServiceOp) ListKnowledgeBaseDataSources(ctx context.Context, knowledgeBaseID string, opt *ListOptions) ([]KnowledgeBaseDataSource, *Response, error) {
 
-	path := fmt.Sprintf(KnowledgeBaseDataSourcesPath, knowledgeBaseID)
+	path := fmt.Sprintf(KnowledgeBaseDataSourcesPath, url.PathEscape(knowledgeBaseID))
 	path, err := addOptions(path, opt)
 	if err != nil {
 		return nil, nil, err
@@ -1591,7 +1607,7 @@ func (s *AgentPlatformServiceOp) ListKnowledgeBaseDataSources(ctx context.Contex
 
 // Add Data Source to a Knowledge Base
 func (s *AgentPlatformServiceOp) AddKnowledgeBaseDataSource(ctx context.Context, knowledgeBaseID string, addDataSource *AddKnowledgeBaseDataSourceRequest) (*KnowledgeBaseDataSource, *Response, error) {
-	path := fmt.Sprintf(KnowledgeBaseDataSourcesPath, knowledgeBaseID)
+	path := fmt.Sprintf(KnowledgeBaseDataSourcesPath, url.PathEscape(knowledgeBaseID))
 	req, err := s.client.NewRequest(ctx, http.MethodPost, path, addDataSource)
 	if err != nil {
 		return nil, nil, err
@@ -1607,7 +1623,7 @@ func (s *AgentPlatformServiceOp) AddKnowledgeBaseDataSource(ctx context.Context,
 // Deletes data source from a knowledge base
 func (s *AgentPlatformServiceOp) DeleteKnowledgeBaseDataSource(ctx context.Context, knowledgeBaseID string, dataSourceID string) (string, string, *Response, error) {
 
-	path := fmt.Sprintf(DeleteDataSourcePath, knowledgeBaseID, dataSourceID)
+	path := fmt.Sprintf(DeleteDataSourcePath, url.PathEscape(knowledgeBaseID), url.PathEscape(dataSourceID))
 	req, err := s.client.NewRequest(ctx, http.MethodDelete, path, nil)
 
 	if err != nil {
@@ -1626,7 +1642,7 @@ func (s *AgentPlatformServiceOp) DeleteKnowledgeBaseDataSource(ctx context.Conte
 // Get information about a KnowledgeBase and its Database status
 // Database status can be "CREATING","ONLINE","POWEROFF","REBUILDING","REBALANCING","DECOMMISSIONED","FORKING","MIGRATING","RESIZING","RESTORING","POWERING_ON","UNHEALTHY"
 func (s *AgentPlatformServiceOp) GetKnowledgeBase(ctx context.Context, knowledgeBaseID string) (*KnowledgeBase, string, *Response, error) {
-	path := fmt.Sprintf(GetKnowledgeBaseByIDPath, knowledgeBaseID)
+	path := fmt.Sprintf(GetKnowledgeBaseByIDPath, url.PathEscape(knowledgeBaseID))
 	req, err := s.client.NewRequest(ctx, http.MethodGet, path, nil)
 
 	if err != nil {
@@ -1643,7 +1659,7 @@ func (s *AgentPlatformServiceOp) GetKnowledgeBase(ctx context.Context, knowledge
 
 // Update a knowledge base
 func (s *AgentPlatformServiceOp) UpdateKnowledgeBase(ctx context.Context, knowledgeBaseID string, update *UpdateKnowledgeBaseRequest) (*KnowledgeBase, *Response, error) {
-	path := fmt.Sprintf(UpdateKnowledgeBaseByIDPath, knowledgeBaseID)
+	path := fmt.Sprintf(UpdateKnowledgeBaseByIDPath, url.PathEscape(knowledgeBaseID))
 	req, err := s.client.NewRequest(ctx, http.MethodPut, path, update)
 	if err != nil {
 		return nil, nil, err
@@ -1661,7 +1677,7 @@ func (s *AgentPlatformServiceOp) UpdateKnowledgeBase(ctx context.Context, knowle
 // Deletes a knowledge base by its corresponding UUID and returns the UUID of the deleted knowledge base
 func (s *AgentPlatformServiceOp) DeleteKnowledgeBase(ctx context.Context, knowledgeBaseID string) (string, *Response, error) {
 
-	path := fmt.Sprintf(DeleteKnowledgeBaseByIDPath, knowledgeBaseID)
+	path := fmt.Sprintf(DeleteKnowledgeBaseByIDPath, url.PathEscape(knowledgeBaseID))
 	req, err := s.client.NewRequest(ctx, http.MethodDelete, path, nil)
 	fmt.Print(path)
 	if err != nil {
@@ -1679,7 +1695,7 @@ func (s *AgentPlatformServiceOp) DeleteKnowledgeBase(ctx context.Context, knowle
 // Attach a knowledge base to an agent
 func (s *AgentPlatformServiceOp) AttachKnowledgeBaseToAgent(ctx context.Context, agentID string, knowledgeBaseID string) (*Agent, *Response, error) {
 
-	path := fmt.Sprintf(AgentKnowledgeBasePath, agentID, knowledgeBaseID)
+	path := fmt.Sprintf(AgentKnowledgeBasePath, url.PathEscape(agentID), url.PathEscape(knowledgeBaseID))
 	req, err := s.client.NewRequest(ctx, http.MethodPost, path, nil)
 	if err != nil {
 		return nil, nil, err
@@ -1697,7 +1713,7 @@ func (s *AgentPlatformServiceOp) AttachKnowledgeBaseToAgent(ctx context.Context,
 // Detach a knowledge base from an agent
 func (s *AgentPlatformServiceOp) DetachKnowledgeBaseToAgent(ctx context.Context, agentID string, knowledgeBaseID string) (*Agent, *Response, error) {
 
-	path := fmt.Sprintf(AgentKnowledgeBasePath, agentID, knowledgeBaseID)
+	path := fmt.Sprintf(AgentKnowledgeBasePath, url.PathEscape(agentID), url.PathEscape(knowledgeBaseID))
 
 	req, err := s.client.NewRequest(ctx, http.MethodDelete, path, nil)
 	if err != nil {
@@ -1713,7 +1729,7 @@ func (s *AgentPlatformServiceOp) DetachKnowledgeBaseToAgent(ctx context.Context,
 
 // AddAgentRoute function adds a route between a parent and child agent.
 func (s *AgentPlatformServiceOp) AddAgentRoute(ctx context.Context, parentId string, childId string, route *AgentRouteCreateRequest) (*AgentRouteResponse, *Response, error) {
-	path := fmt.Sprintf(agentRouteBasePath, parentId, childId)
+	path := fmt.Sprintf(agentRouteBasePath, url.PathEscape(parentId), url.PathEscape(childId))
 	req, err := s.client.NewRequest(ctx, http.MethodPost, path, route)
 	if err != nil {
 		return nil, nil, err
@@ -1730,7 +1746,7 @@ func (s *AgentPlatformServiceOp) AddAgentRoute(ctx context.Context, parentId str
 
 // UpdateAgentRoute function updates a route between a parent and child agent.
 func (s *AgentPlatformServiceOp) UpdateAgentRoute(ctx context.Context, parentId string, childId string, route *AgentRouteUpdateRequest) (*AgentRouteResponse, *Response, error) {
-	path := fmt.Sprintf(agentRouteBasePath, parentId, childId)
+	path := fmt.Sprintf(agentRouteBasePath, url.PathEscape(parentId), url.PathEscape(childId))
 	req, err := s.client.NewRequest(ctx, http.MethodPut, path, route)
 	if err != nil {
 		return nil, nil, err
@@ -1747,7 +1763,7 @@ func (s *AgentPlatformServiceOp) UpdateAgentRoute(ctx context.Context, parentId 
 
 // DeleteAgentRoute function deletes a route between a parent and child agent.
 func (s *AgentPlatformServiceOp) DeleteAgentRoute(ctx context.Context, parentId string, childId string) (*AgentRouteResponse, *Response, error) {
-	path := fmt.Sprintf(agentRouteBasePath, parentId, childId)
+	path := fmt.Sprintf(agentRouteBasePath, url.PathEscape(parentId), url.PathEscape(childId))
 	req, err := s.client.NewRequest(ctx, http.MethodDelete, path, nil)
 	if err != nil {
 		return nil, nil, err
@@ -1764,7 +1780,7 @@ func (s *AgentPlatformServiceOp) DeleteAgentRoute(ctx context.Context, parentId 
 
 // ListAgentVersions retrieves a list of versions for the specified Agent Platform agent
 func (s *AgentPlatformServiceOp) ListAgentVersions(ctx context.Context, agentId string, opt *ListOptions) ([]*AgentVersion, *Response, error) {
-	path := fmt.Sprintf("%s/%s/versions", gradientBasePath, agentId)
+	path := fmt.Sprintf("%s/%s/versions", gradientBasePath, url.PathEscape(agentId))
 	path, err := addOptions(path, opt)
 	if err != nil {
 		return nil, nil, err
@@ -1785,7 +1801,7 @@ func (s *AgentPlatformServiceOp) ListAgentVersions(ctx context.Context, agentId 
 }
 
 func (s *AgentPlatformServiceOp) RollbackAgentVersion(ctx context.Context, agentId string, versionId string) (string, *Response, error) {
-	path := fmt.Sprintf("%s/%s/versions", gradientBasePath, agentId)
+	path := fmt.Sprintf("%s/%s/versions", gradientBasePath, url.PathEscape(agentId))
 	req, err := s.client.NewRequest(ctx, http.MethodPut, path, RollbackVersionRequest{
 		AgentUuid:   agentId,
 		VersionHash: versionId,
@@ -1854,7 +1870,7 @@ func (s *AgentPlatformServiceOp) CreateAnthropicAPIKey(ctx context.Context, anth
 }
 
 func (s *AgentPlatformServiceOp) GetAnthropicAPIKey(ctx context.Context, anthropicApiKeyId string) (*AnthropicApiKeyInfo, *Response, error) {
-	path := AnthropicAPIKeysPath + "/" + anthropicApiKeyId
+	path := AnthropicAPIKeysPath + "/" + url.PathEscape(anthropicApiKeyId)
 
 	req, err := s.client.NewRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
@@ -1871,7 +1887,7 @@ func (s *AgentPlatformServiceOp) GetAnthropicAPIKey(ctx context.Context, anthrop
 }
 
 func (s *AgentPlatformServiceOp) UpdateAnthropicAPIKey(ctx context.Context, anthropicApiKeyId string, anthropicAPIKeyUpdate *AnthropicAPIKeyUpdateRequest) (*AnthropicApiKeyInfo, *Response, error) {
-	path := AnthropicAPIKeysPath + "/" + anthropicApiKeyId
+	path := AnthropicAPIKeysPath + "/" + url.PathEscape(anthropicApiKeyId)
 
 	if anthropicAPIKeyUpdate.ApiKeyUuid == "" {
 		anthropicAPIKeyUpdate.ApiKeyUuid = anthropicApiKeyId
@@ -1895,7 +1911,7 @@ func (s *AgentPlatformServiceOp) UpdateAnthropicAPIKey(ctx context.Context, anth
 }
 
 func (s *AgentPlatformServiceOp) DeleteAnthropicAPIKey(ctx context.Context, anthropicApiKeyId string) (*AnthropicApiKeyInfo, *Response, error) {
-	path := AnthropicAPIKeysPath + "/" + anthropicApiKeyId
+	path := AnthropicAPIKeysPath + "/" + url.PathEscape(anthropicApiKeyId)
 
 	req, err := s.client.NewRequest(ctx, http.MethodDelete, path, nil)
 	if err != nil {
@@ -1912,7 +1928,7 @@ func (s *AgentPlatformServiceOp) DeleteAnthropicAPIKey(ctx context.Context, anth
 }
 
 func (s *AgentPlatformServiceOp) ListAgentsByAnthropicAPIKey(ctx context.Context, anthropicApiKeyId string, opt *ListOptions) ([]*Agent, *Response, error) {
-	path := fmt.Sprintf("%s/%s/agents", AnthropicAPIKeysPath, anthropicApiKeyId)
+	path := fmt.Sprintf("%s/%s/agents", AnthropicAPIKeysPath, url.PathEscape(anthropicApiKeyId))
 	path, err := addOptions(path, opt)
 	if err != nil {
 		return nil, nil, err
@@ -1987,7 +2003,7 @@ func (s *AgentPlatformServiceOp) CreateOpenAIAPIKey(ctx context.Context, openaiA
 }
 
 func (s *AgentPlatformServiceOp) GetOpenAIAPIKey(ctx context.Context, openaiApiKeyId string) (*OpenAiApiKey, *Response, error) {
-	path := OpenAIAPIKeysPath + "/" + openaiApiKeyId
+	path := OpenAIAPIKeysPath + "/" + url.PathEscape(openaiApiKeyId)
 
 	req, err := s.client.NewRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
@@ -2004,7 +2020,7 @@ func (s *AgentPlatformServiceOp) GetOpenAIAPIKey(ctx context.Context, openaiApiK
 }
 
 func (s *AgentPlatformServiceOp) UpdateOpenAIAPIKey(ctx context.Context, openaiApiKeyId string, openaiAPIKeyUpdate *OpenAIAPIKeyUpdateRequest) (*OpenAiApiKey, *Response, error) {
-	path := OpenAIAPIKeysPath + "/" + openaiApiKeyId
+	path := OpenAIAPIKeysPath + "/" + url.PathEscape(openaiApiKeyId)
 
 	if openaiAPIKeyUpdate.ApiKeyUuid == "" {
 		openaiAPIKeyUpdate.ApiKeyUuid = openaiApiKeyId
@@ -2028,7 +2044,7 @@ func (s *AgentPlatformServiceOp) UpdateOpenAIAPIKey(ctx context.Context, openaiA
 }
 
 func (s *AgentPlatformServiceOp) DeleteOpenAIAPIKey(ctx context.Context, openaiApiKeyId string) (*OpenAiApiKey, *Response, error) {
-	path := OpenAIAPIKeysPath + "/" + openaiApiKeyId
+	path := OpenAIAPIKeysPath + "/" + url.PathEscape(openaiApiKeyId)
 
 	req, err := s.client.NewRequest(ctx, http.MethodDelete, path, nil)
 	if err != nil {
@@ -2045,7 +2061,7 @@ func (s *AgentPlatformServiceOp) DeleteOpenAIAPIKey(ctx context.Context, openaiA
 }
 
 func (s *AgentPlatformServiceOp) ListAgentsByOpenAIAPIKey(ctx context.Context, openaiApiKeyId string, opt *ListOptions) ([]*Agent, *Response, error) {
-	path := fmt.Sprintf("%s/%s/agents", OpenAIAPIKeysPath, openaiApiKeyId)
+	path := fmt.Sprintf("%s/%s/agents", OpenAIAPIKeysPath, url.PathEscape(openaiApiKeyId))
 	path, err := addOptions(path, opt)
 	if err != nil {
 		return nil, nil, err
@@ -2071,7 +2087,7 @@ func (s *AgentPlatformServiceOp) ListAgentsByOpenAIAPIKey(ctx context.Context, o
 
 // Attaches a functionroute to an agent.
 func (g *AgentPlatformServiceOp) CreateFunctionRoute(ctx context.Context, id string, create *FunctionRouteCreateRequest) (*Agent, *Response, error) {
-	path := fmt.Sprintf(functionRouteBasePath, id)
+	path := fmt.Sprintf(functionRouteBasePath, url.PathEscape(id))
 
 	if create.AgentUuid == "" {
 		return nil, nil, fmt.Errorf("AgentUuid is required")
@@ -2109,7 +2125,7 @@ func (g *AgentPlatformServiceOp) CreateFunctionRoute(ctx context.Context, id str
 
 // Deletes a functionroute to an agent.
 func (g *AgentPlatformServiceOp) DeleteFunctionRoute(ctx context.Context, agent_id string, function_id string) (*Agent, *Response, error) {
-	path := fmt.Sprintf(UpdateFunctionRoutePath, agent_id, function_id)
+	path := fmt.Sprintf(UpdateFunctionRoutePath, url.PathEscape(agent_id), url.PathEscape(function_id))
 	req, err := g.client.NewRequest(ctx, http.MethodDelete, path, nil)
 	if err != nil {
 		return nil, nil, err
@@ -2127,7 +2143,7 @@ func (g *AgentPlatformServiceOp) DeleteFunctionRoute(ctx context.Context, agent_
 
 // Updates a functionroute to an agent.
 func (g *AgentPlatformServiceOp) UpdateFunctionRoute(ctx context.Context, agent_id string, function_id string, update *FunctionRouteUpdateRequest) (*Agent, *Response, error) {
-	path := fmt.Sprintf(UpdateFunctionRoutePath, agent_id, function_id)
+	path := fmt.Sprintf(UpdateFunctionRoutePath, url.PathEscape(agent_id), url.PathEscape(function_id))
 	req, err := g.client.NewRequest(ctx, http.MethodPut, path, update)
 	if err != nil {
 		return nil, nil, err
@@ -2203,7 +2219,7 @@ func (s *AgentPlatformServiceOp) GetInferenceRouter(ctx context.Context, uuid st
 		return nil, nil, fmt.Errorf("uuid is required")
 	}
 
-	path := fmt.Sprintf("%s/%s", inferenceRoutersBasePath, uuid)
+	path := fmt.Sprintf("%s/%s", inferenceRoutersBasePath, url.PathEscape(uuid))
 	req, err := s.client.NewRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, nil, err
@@ -2261,7 +2277,7 @@ func (s *AgentPlatformServiceOp) UpdateInferenceRouter(ctx context.Context, uuid
 		return nil, nil, fmt.Errorf("at least one of name, description, policies, or fallback_models must be set")
 	}
 
-	path := fmt.Sprintf("%s/%s", inferenceRoutersBasePath, uuid)
+	path := fmt.Sprintf("%s/%s", inferenceRoutersBasePath, url.PathEscape(uuid))
 	req, err := s.client.NewRequest(ctx, http.MethodPut, path, update)
 	if err != nil {
 		return nil, nil, err
@@ -2282,7 +2298,7 @@ func (s *AgentPlatformServiceOp) DeleteInferenceRouter(ctx context.Context, uuid
 		return nil, nil, fmt.Errorf("uuid is required")
 	}
 
-	path := fmt.Sprintf("%s/%s", inferenceRoutersBasePath, uuid)
+	path := fmt.Sprintf("%s/%s", inferenceRoutersBasePath, url.PathEscape(uuid))
 	req, err := s.client.NewRequest(ctx, http.MethodDelete, path, nil)
 	if err != nil {
 		return nil, nil, err
@@ -2356,6 +2372,238 @@ func (g *AgentPlatformServiceOp) GetModelByUUID(ctx context.Context, uuid string
 	}
 
 	return nil, resp, nil
+}
+
+// ModelCatalogV2ListOptions filters GET /v2/gen-ai/models/catalog_v2.
+// Slice fields are repeated query parameters and use OR semantics, except
+// InputModality, OutputModality, and Capabilities, which require every value.
+type ModelCatalogV2ListOptions struct {
+	Page           int      `url:"page,omitempty"`
+	PerPage        int      `url:"per_page,omitempty"`
+	Search         string   `url:"search,omitempty"`
+	Serving        []string `url:"serving,omitempty"`
+	Badges         []string `url:"badges,omitempty"`
+	InputModality  []string `url:"input_modality,omitempty"`
+	OutputModality []string `url:"output_modality,omitempty"`
+	Product        []string `url:"product,omitempty"`
+	Capabilities   []string `url:"capabilities,omitempty"`
+	ItemType       []string `url:"item_type,omitempty"`
+	SortBy         string   `url:"sort_by,omitempty"`
+	SortDirection  string   `url:"sort_direction,omitempty"`
+	Creator        []string `url:"creator,omitempty"`
+}
+
+// ModelCatalogV2List is the List Model Catalog V2 response.
+type ModelCatalogV2List struct {
+	Data                      []*ModelCatalogEntryV2 `json:"data"`
+	Meta                      *Meta                  `json:"meta,omitempty"`
+	Links                     *Links                 `json:"links,omitempty"`
+	AvailableCreators         []string               `json:"available_creators,omitempty"`
+	AvailableServing          []string               `json:"available_serving,omitempty"`
+	AvailableBadges           []string               `json:"available_badges,omitempty"`
+	AvailableSortBy           []string               `json:"available_sort_by,omitempty"`
+	AvailableSortDirections   []string               `json:"available_sort_directions,omitempty"`
+	AvailableInputModalities  []string               `json:"available_input_modalities,omitempty"`
+	AvailableOutputModalities []string               `json:"available_output_modalities,omitempty"`
+	AvailableProducts         []string               `json:"available_products,omitempty"`
+	AvailableModelTypes       []string               `json:"available_model_types,omitempty"`
+}
+
+// ModelCatalogEntryV2 is a V2 catalog row. Description, code snippets, pricing
+// detail, and liveliness are populated on Get Model Catalog Card V2.
+// Performance is populated on list rows and the card when canary data exists.
+type ModelCatalogEntryV2 struct {
+	ID                       string                   `json:"id,omitempty"`
+	ModelID                  string                   `json:"model_id,omitempty"`
+	Name                     string                   `json:"name,omitempty"`
+	Provider                 string                   `json:"provider,omitempty"`
+	Creator                  string                   `json:"creator,omitempty"`
+	ShortDescription         string                   `json:"short_description,omitempty"`
+	ItemType                 string                   `json:"item_type,omitempty"`
+	ContextWindow            string                   `json:"context_window,omitempty"`
+	ParameterCountInBillions float64                  `json:"parameter_count_in_billions,omitempty"`
+	Capabilities             []string                 `json:"capabilities,omitempty"`
+	Serving                  []string                 `json:"serving,omitempty"`
+	Products                 []string                 `json:"products,omitempty"`
+	Badges                   []string                 `json:"badges,omitempty"`
+	Pricing                  *ModelCatalogPricing     `json:"pricing,omitempty"`
+	InputModality            []string                 `json:"input_modality,omitempty"`
+	OutputModality           []string                 `json:"output_modality,omitempty"`
+	CreatedAt                *Timestamp               `json:"created_at,omitempty"`
+	MaxOutputTokens          string                   `json:"max_output_tokens,omitempty"`
+	ScaledPricingEnabled     bool                     `json:"scaled_pricing_enabled,omitempty"`
+	HuggingFaceRepoID        string                   `json:"huggingface_repo_id,omitempty"`
+	SupportedEndpoints       []string                 `json:"supported_endpoints,omitempty"`
+	Type                     string                   `json:"type,omitempty"`
+	Thinking                 bool                     `json:"thinking,omitempty"`
+	MaxTokens                *NumericRange            `json:"max_tokens,omitempty"`
+	SupportsTemperature      bool                     `json:"supports_temperature,omitempty"`
+	Temperature              *NumericRange            `json:"temperature,omitempty"`
+	TopP                     *NumericRange            `json:"top_p,omitempty"`
+	ReasoningEfforts         []string                 `json:"reasoning_efforts,omitempty"`
+	Description              string                   `json:"description,omitempty"`
+	CodeSnippets             *CodeSnippets            `json:"code_snippets,omitempty"`
+	PricingDetail            *ModelPricingDetail      `json:"pricing_detail,omitempty"`
+	Liveliness               *ModelLiveliness         `json:"liveliness,omitempty"`
+	Performance              *ModelCatalogPerformance `json:"performance,omitempty"`
+}
+
+// ModelCatalogPerformance is the compact canary rollup on a V2 catalog row.
+// List uses a rolling 24 hour window. Get uses the liveliness cache window.
+type ModelCatalogPerformance struct {
+	WindowDays           uint32  `json:"window_days,omitempty"`
+	Status               string  `json:"status,omitempty"`
+	E2ELatencyP50Seconds float64 `json:"e2e_latency_p50_seconds,omitempty"`
+	E2ELatencyP75Seconds float64 `json:"e2e_latency_p75_seconds,omitempty"`
+	E2ELatencyP95Seconds float64 `json:"e2e_latency_p95_seconds,omitempty"`
+	ThroughputP50TokPerS float64 `json:"throughput_p50_tok_per_s,omitempty"`
+	ThroughputP75TokPerS float64 `json:"throughput_p75_tok_per_s,omitempty"`
+	ThroughputP95TokPerS float64 `json:"throughput_p95_tok_per_s,omitempty"`
+	Samples              uint32  `json:"samples,omitempty"`
+	TTFTP50Seconds       float64 `json:"ttft_p50_seconds,omitempty"`
+	TTFTP75Seconds       float64 `json:"ttft_p75_seconds,omitempty"`
+	TTFTP95Seconds       float64 `json:"ttft_p95_seconds,omitempty"`
+}
+
+// NumericRange is a min, max, and default bound for a model setting.
+type NumericRange struct {
+	Min     float64 `json:"min,omitempty"`
+	Max     float64 `json:"max,omitempty"`
+	Default float64 `json:"default,omitempty"`
+	Step    float64 `json:"step,omitempty"`
+}
+
+// CodeSnippets holds invocation examples for a catalog model.
+type CodeSnippets struct {
+	Python     string `json:"python,omitempty"`
+	Javascript string `json:"javascript,omitempty"`
+	Curl       string `json:"curl,omitempty"`
+	SDK        string `json:"sdk,omitempty"`
+}
+
+// ModelCatalogPricing is the V2 catalog price list. It includes the shared
+// model rates plus the cache and reasoning rates published on catalog v2.
+type ModelCatalogPricing struct {
+	ModelPricing
+	CacheReadInputPricePerMillion    float64 `json:"cache_read_input_price_per_million,omitempty"`
+	CacheWrite1hInputPricePerMillion float64 `json:"cache_write_1h_input_price_per_million,omitempty"`
+	CacheWrite5mInputPricePerMillion float64 `json:"cache_write_5m_input_price_per_million,omitempty"`
+	InputCacheRead                   float64 `json:"input_cache_read,omitempty"`
+	ReasoningPricePerMillion         float64 `json:"reasoning_price_per_million,omitempty"`
+}
+
+// ModelPricingDetail is the per-variant price breakdown on a catalog card.
+type ModelPricingDetail struct {
+	Variants []*ModelPricingVariant `json:"variants,omitempty"`
+}
+
+// ModelPricingVariant is one tier and billing mode for a model.
+type ModelPricingVariant struct {
+	Tier          string               `json:"tier,omitempty"`
+	Label         string               `json:"label,omitempty"`
+	Mode          string               `json:"mode,omitempty"`
+	Prices        *ModelCatalogPricing `json:"prices,omitempty"`
+	ScaledPricing *ModelScaledPricing  `json:"scaled_pricing,omitempty"`
+	Currency      string               `json:"currency,omitempty"`
+}
+
+// ModelScaledPricing is a time-varying price schedule.
+type ModelScaledPricing struct {
+	MinPrices *ModelCatalogPricing    `json:"min_prices,omitempty"`
+	MaxPrices *ModelCatalogPricing    `json:"max_prices,omitempty"`
+	Intervals []*ModelPricingInterval `json:"intervals,omitempty"`
+}
+
+// ModelPricingInterval is one window of constant rates.
+type ModelPricingInterval struct {
+	StartTime *Timestamp           `json:"start_time,omitempty"`
+	EndTime   *Timestamp           `json:"end_time,omitempty"`
+	Prices    *ModelCatalogPricing `json:"prices,omitempty"`
+}
+
+// ModelLiveliness is canary performance for a catalog card.
+type ModelLiveliness struct {
+	Source        string                 `json:"source,omitempty"`
+	OverallStatus string                 `json:"overall_status,omitempty"`
+	TTFT          *ModelLivelinessMetric `json:"ttft,omitempty"`
+	E2ELatency    *ModelLivelinessMetric `json:"e2e_latency,omitempty"`
+	Throughput    *ModelLivelinessMetric `json:"throughput,omitempty"`
+}
+
+// ModelLivelinessMetric is one daily performance series.
+type ModelLivelinessMetric struct {
+	Unit   string                `json:"unit,omitempty"`
+	Status string                `json:"status,omitempty"`
+	Days   []*ModelLivelinessDay `json:"days,omitempty"`
+}
+
+// ModelLivelinessDay is one UTC day of a performance metric.
+type ModelLivelinessDay struct {
+	DayMS   float64 `json:"day_ms,omitempty"`
+	Partial bool    `json:"partial,omitempty"`
+	Samples uint32  `json:"samples,omitempty"`
+	P50     float64 `json:"p50,omitempty"`
+	P75     float64 `json:"p75,omitempty"`
+	P95     float64 `json:"p95,omitempty"`
+}
+
+// ListModelCatalogV2 returns a page of the authenticated V2 model catalog.
+func (g *AgentPlatformServiceOp) ListModelCatalogV2(ctx context.Context, opt *ModelCatalogV2ListOptions) (*ModelCatalogV2List, *Response, error) {
+	path, err := addOptions(modelCatalogV2BasePath, opt)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	req, err := g.client.NewRequest(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	root := new(ModelCatalogV2List)
+	resp, err := g.client.Do(ctx, req, root)
+	if err != nil {
+		return nil, resp, err
+	}
+	if root.Links != nil {
+		resp.Links = root.Links
+	}
+
+	return root, resp, nil
+}
+
+// GetModelCatalogCardV2 returns one V2 catalog card.
+// id is the catalog ID. modelID is the inference model ID and may be used
+// instead of id. At least one of them is required.
+func (g *AgentPlatformServiceOp) GetModelCatalogCardV2(ctx context.Context, id, modelID string) (*ModelCatalogEntryV2, *Response, error) {
+	id = strings.TrimSpace(id)
+	modelID = strings.TrimSpace(modelID)
+	if id == "" && modelID == "" {
+		return nil, nil, fmt.Errorf("id or model_id is required")
+	}
+	pathID := id
+	if pathID == "" {
+		pathID = modelID
+	}
+
+	path := fmt.Sprintf("%s/%s", modelCatalogV2BasePath, url.PathEscape(pathID))
+	if modelID != "" {
+		path += "?model_id=" + url.QueryEscape(modelID)
+	}
+
+	req, err := g.client.NewRequest(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	root := new(struct {
+		Data *ModelCatalogEntryV2 `json:"data"`
+	})
+	resp, err := g.client.Do(ctx, req, root)
+	if err != nil {
+		return nil, resp, err
+	}
+
+	return root.Data, resp, nil
 }
 
 // ListDatacenterRegions returns a list of available datacenter regions for Agent Platform services
@@ -2556,7 +2804,7 @@ func (s *AgentPlatformServiceOp) GetCustomModel(ctx context.Context, uuid string
 	if uuid == "" {
 		return nil, nil, fmt.Errorf("uuid is required")
 	}
-	path := fmt.Sprintf(customModelByIDPath, uuid)
+	path := fmt.Sprintf(customModelByIDPath, url.PathEscape(uuid))
 
 	req, err := s.client.NewRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
@@ -2601,7 +2849,7 @@ func (s *AgentPlatformServiceOp) DeleteCustomModel(ctx context.Context, uuid str
 	if uuid == "" {
 		return nil, nil, fmt.Errorf("uuid is required")
 	}
-	path := fmt.Sprintf(customModelByIDPath, uuid)
+	path := fmt.Sprintf(customModelByIDPath, url.PathEscape(uuid))
 
 	req, err := s.client.NewRequest(ctx, http.MethodDelete, path, nil)
 	if err != nil {
@@ -2675,7 +2923,7 @@ func (s *AgentPlatformServiceOp) DeleteModelEvaluationRun(ctx context.Context, e
 	if evalRunUUID == "" {
 		return nil, nil, fmt.Errorf("eval run uuid is required")
 	}
-	path := fmt.Sprintf(modelEvaluationRunByIDPath, evalRunUUID)
+	path := fmt.Sprintf(modelEvaluationRunByIDPath, url.PathEscape(evalRunUUID))
 
 	req, err := s.client.NewRequest(ctx, http.MethodDelete, path, nil)
 	if err != nil {
@@ -2696,7 +2944,7 @@ func (s *AgentPlatformServiceOp) DeleteModelEvaluationPreset(ctx context.Context
 	if evalPresetUUID == "" {
 		return nil, nil, fmt.Errorf("eval preset uuid is required")
 	}
-	path := fmt.Sprintf(modelEvaluationPresetByIDPath, evalPresetUUID)
+	path := fmt.Sprintf(modelEvaluationPresetByIDPath, url.PathEscape(evalPresetUUID))
 
 	req, err := s.client.NewRequest(ctx, http.MethodDelete, path, nil)
 	if err != nil {
@@ -2720,7 +2968,7 @@ func (s *AgentPlatformServiceOp) CancelModelEvaluationRun(ctx context.Context, e
 	if evalRunUUID == "" {
 		return nil, nil, fmt.Errorf("eval run uuid is required")
 	}
-	path := fmt.Sprintf(modelEvaluationRunCancelPath, evalRunUUID)
+	path := fmt.Sprintf(modelEvaluationRunCancelPath, url.PathEscape(evalRunUUID))
 
 	cancelRequest := &CancelModelEvaluationRunRequest{
 		EvalRunUUID: evalRunUUID,
@@ -2749,7 +2997,7 @@ func (s *AgentPlatformServiceOp) UpdateModelEvaluationRun(ctx context.Context, e
 	if updateRequest == nil {
 		return nil, nil, fmt.Errorf("update request is required")
 	}
-	path := fmt.Sprintf(UpdateModelEvaluationRunPath, evalRunUUID)
+	path := fmt.Sprintf(UpdateModelEvaluationRunPath, url.PathEscape(evalRunUUID))
 
 	req, err := s.client.NewRequest(ctx, http.MethodPatch, path, updateRequest)
 	if err != nil {
@@ -2811,7 +3059,7 @@ type CreateModelEvaluationRunRequest struct {
 	CandidateModelUUID       string                    `json:"candidate_model_uuid,omitempty"`
 	DatasetUUID              string                    `json:"dataset_uuid,omitempty"`
 	// Epochs is the number of times to evaluate each dataset row (n-pass).
-	// Defaults to 1 when unset. Capped at 3 by the API today.
+	// Defaults to 1 when unset. Capped at 10 by the API today.
 	Epochs         uint32   `json:"epochs,omitempty"`
 	EvalPresetUUID string   `json:"eval_preset_uuid,omitempty"`
 	JudgeModelUUID string   `json:"judge_model_uuid,omitempty"`
@@ -3144,6 +3392,12 @@ type ModelEvaluationMetricListResponse struct {
 	Metrics []*EvaluationMetric `json:"metrics,omitempty"`
 }
 
+// ModelEvaluationMetricListOptions holds optional filters for
+// ListModelEvaluationMetricsWithOptions.
+type ModelEvaluationMetricListOptions struct {
+	TurnType EvaluationMetricTurnType `url:"turn_type,omitempty"`
+}
+
 // EvaluationDatasetListOptions holds the optional filters for
 // ListEvaluationDatasets.
 type EvaluationDatasetListOptions struct {
@@ -3259,7 +3513,7 @@ func (s *AgentPlatformServiceOp) GetModelEvaluationRun(ctx context.Context, eval
 	if evalRunUUID == "" {
 		return nil, nil, fmt.Errorf("eval run uuid is required")
 	}
-	path := fmt.Sprintf(modelEvaluationRunByIDPath, evalRunUUID)
+	path := fmt.Sprintf(modelEvaluationRunByIDPath, url.PathEscape(evalRunUUID))
 	path, err := addOptions(path, opt)
 	if err != nil {
 		return nil, nil, err
@@ -3289,7 +3543,7 @@ func (s *AgentPlatformServiceOp) GetModelEvaluationPreset(ctx context.Context, e
 	if evalPresetUUID == "" {
 		return nil, nil, fmt.Errorf("eval preset uuid is required")
 	}
-	path := fmt.Sprintf(modelEvaluationPresetByIDPath, evalPresetUUID)
+	path := fmt.Sprintf(modelEvaluationPresetByIDPath, url.PathEscape(evalPresetUUID))
 
 	req, err := s.client.NewRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
@@ -3310,7 +3564,7 @@ func (s *AgentPlatformServiceOp) GetModelEvaluationRunResultsDownloadURL(ctx con
 	if evalRunUUID == "" {
 		return nil, nil, fmt.Errorf("eval run uuid is required")
 	}
-	path := fmt.Sprintf(modelEvaluationRunResultsDownloadURLPath, evalRunUUID)
+	path := fmt.Sprintf(modelEvaluationRunResultsDownloadURLPath, url.PathEscape(evalRunUUID))
 
 	req, err := s.client.NewRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
@@ -3372,7 +3626,18 @@ func (s *AgentPlatformServiceOp) ListModelEvaluationPresets(ctx context.Context)
 // ListModelEvaluationMetrics lists all available metrics that can be selected
 // when creating a model evaluation run.
 func (s *AgentPlatformServiceOp) ListModelEvaluationMetrics(ctx context.Context) (*ModelEvaluationMetricListResponse, *Response, error) {
-	req, err := s.client.NewRequest(ctx, http.MethodGet, modelEvaluationMetricsBasePath, nil)
+	return s.ListModelEvaluationMetricsWithOptions(ctx, nil)
+}
+
+// ListModelEvaluationMetricsWithOptions lists model evaluation metrics, optionally
+// filtered by turn type (single-turn vs multi-turn).
+func (s *AgentPlatformServiceOp) ListModelEvaluationMetricsWithOptions(ctx context.Context, opt *ModelEvaluationMetricListOptions) (*ModelEvaluationMetricListResponse, *Response, error) {
+	path, err := addOptions(modelEvaluationMetricsBasePath, opt)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	req, err := s.client.NewRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -3411,7 +3676,7 @@ func (s *AgentPlatformServiceOp) DeleteEvaluationDataset(ctx context.Context, da
 	if datasetUUID == "" {
 		return nil, nil, fmt.Errorf("dataset uuid is required")
 	}
-	path := fmt.Sprintf(evaluationDatasetByIDPath, datasetUUID)
+	path := fmt.Sprintf(evaluationDatasetByIDPath, url.PathEscape(datasetUUID))
 
 	req, err := s.client.NewRequest(ctx, http.MethodDelete, path, nil)
 	if err != nil {
@@ -3434,7 +3699,7 @@ func (s *AgentPlatformServiceOp) UpdateCustomModelMetadata(ctx context.Context, 
 	if updateRequest == nil {
 		return nil, nil, fmt.Errorf("update request is required")
 	}
-	path := fmt.Sprintf(customModelMetadataPath, uuid)
+	path := fmt.Sprintf(customModelMetadataPath, url.PathEscape(uuid))
 
 	req, err := s.client.NewRequest(ctx, http.MethodPatch, path, updateRequest)
 	if err != nil {
@@ -3477,7 +3742,7 @@ func (s *AgentPlatformServiceOp) UpdateCustomEvaluationMetric(ctx context.Contex
 		return nil, nil, fmt.Errorf("update request is required")
 	}
 
-	path := fmt.Sprintf(customEvaluationMetricByIDPath, metricUUID)
+	path := fmt.Sprintf(customEvaluationMetricByIDPath, url.PathEscape(metricUUID))
 	req, err := s.client.NewRequest(ctx, http.MethodPut, path, updateRequest)
 	if err != nil {
 		return nil, nil, err
@@ -3497,7 +3762,7 @@ func (s *AgentPlatformServiceOp) DeleteCustomEvaluationMetric(ctx context.Contex
 		return nil, fmt.Errorf("metricUUID is required")
 	}
 
-	path := fmt.Sprintf(customEvaluationMetricByIDPath, metricUUID)
+	path := fmt.Sprintf(customEvaluationMetricByIDPath, url.PathEscape(metricUUID))
 	req, err := s.client.NewRequest(ctx, http.MethodDelete, path, nil)
 	if err != nil {
 		return nil, err

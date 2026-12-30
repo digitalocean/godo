@@ -865,6 +865,46 @@ func TestDroplets_Kernels(t *testing.T) {
 	}
 }
 
+func TestDroplets_ListPendingReclaim(t *testing.T) {
+	setup()
+	defer teardown()
+
+	mux.HandleFunc("/v2/reports/droplet_pending_reclaim", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodGet)
+		testFormValues(t, r, values{"page": "2"})
+		fmt.Fprint(w, `{
+			"pending_reclaim": [
+				{
+					"droplet_id": 12345,
+					"estimated_reclaim_at": "2026-12-09T18:30:00Z"
+				}
+			],
+			"links": {},
+			"meta": {
+				"total": 1
+			}
+		}`)
+	})
+
+	opt := &ListOptions{Page: 2}
+	reclaims, resp, err := client.Droplets.ListPendingReclaim(ctx, opt)
+	if err != nil {
+		t.Errorf("Droplets.ListPendingReclaim returned error: %v", err)
+	}
+
+	expectedReclaims := []DropletPendingReclaim{{
+		DropletID:          12345,
+		EstimatedReclaimAt: time.Date(2026, 12, 9, 18, 30, 0, 0, time.UTC),
+	}}
+	if !reflect.DeepEqual(reclaims, expectedReclaims) {
+		t.Errorf("Droplets.ListPendingReclaim\nReclaims got=%#v\nwant=%#v", reclaims, expectedReclaims)
+	}
+	expectedMeta := &Meta{Total: 1}
+	if !reflect.DeepEqual(resp.Meta, expectedMeta) {
+		t.Errorf("Droplets.ListPendingReclaim\nMeta: got=%#v\nwant=%#v", resp.Meta, expectedMeta)
+	}
+}
+
 func TestDroplets_Snapshots(t *testing.T) {
 	setup()
 	defer teardown()

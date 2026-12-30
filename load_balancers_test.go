@@ -666,6 +666,43 @@ func TestLoadBalancers_Create(t *testing.T) {
 	assert.Equal(t, expected, loadBalancer)
 }
 
+func TestLoadBalancers_CreateManagerURN(t *testing.T) {
+	setup()
+	defer teardown()
+
+	var body map[string]any
+	mux.HandleFunc("/v2/load_balancers", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPost)
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		fmt.Fprint(w, lbCreateJSONResponse)
+	})
+
+	tests := []struct {
+		name       string
+		managerURN string
+		wantKey    bool
+	}{
+		{name: "sent when set", managerURN: "do:kubernetes:8268a81c-fcf5-423e-a337-bbfe95817f24", wantKey: true},
+		{name: "omitted when empty", managerURN: "", wantKey: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body = nil
+			_, _, err := client.LoadBalancers.Create(ctx, &LoadBalancerRequest{
+				Name:       "example-lb-01",
+				ManagerURN: tt.managerURN,
+			})
+			require.NoError(t, err)
+
+			if tt.wantKey {
+				assert.Equal(t, tt.managerURN, body["manager_urn"])
+			} else {
+				assert.NotContains(t, body, "manager_urn")
+			}
+		})
+	}
+}
+
 func TestLoadBalancers_CreateValidateSucceeds(t *testing.T) {
 	setup()
 	defer teardown()
