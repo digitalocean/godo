@@ -32,3 +32,6 @@ jobs:
       if: matrix.os == 'ubuntu-latest'
     - name: Test
       run: go test -race ./...
+    - name: Test openapi-gen
+      run: go test -race ./...
+      working-directory: tools/openapi-gen

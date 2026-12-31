@@ -13,6 +13,36 @@ Once you are ready to open a PR, please keep the following guidelines in mind:
 
 `godo` uses go modules. Just fork this repo, clone your fork and off you go!
 
+## Client.V2 OpenAPI regeneration
+
+`Client.V2` is generated from [digitalocean/openapi](https://github.com/digitalocean/openapi).
+It is additive and experimental. Today it covers the main `api.digitalocean.com`
+surface; hosts that need a different base URL (serverless/batch/agent inference)
+stay on the hand-written client until Invoker multi-host support lands.
+
+**Regen workflow (godo):** [`.github/workflows/v2-client-gen.yml`](.github/workflows/v2-client-gen.yml)
+downloads the published bundled spec, regenerates `v2/*.gen.go`, and opens a PR.
+Trigger it manually via Actions → "V2 Client Generation", or from openapi once
+`.github/workflows/trigger-godo-client-gen.yml` is merged there (same pattern as
+pydo/dots; needs `WORKFLOW_TRIGGER_TOKEN` that can dispatch workflows on godo).
+
+godo secret `WORKFLOW_TOKEN` — PAT with `repo` scope used to push the regen
+branch and open the pull request.
+
+**Manual / local:**
+
+```sh
+# sibling checkout of digitalocean/openapi
+make generate
+
+# or use a pre-bundled YAML (same path CI uses)
+SPEC_FILE=/path/to/DigitalOcean-public.v2.yaml make generate
+```
+
+Pin file: `DO_OPENAPI_COMMIT_SHA.txt` records which OpenAPI commit the checked-in
+`v2/*.gen.go` files came from. Until the first regen PR lands, the pin may be
+`0000000` and `v2/client.go` is a stub.
+
 ## Running tests
 
 When working on code in this repository, tests can be run via:

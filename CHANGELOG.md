@@ -1,5 +1,9 @@
 # Change Log
 
+## Unreleased
+
+- #1180 - @SSharma-10 - add experimental Client.V2 OpenAPI generator and regen workflow
+
 ## [1.260.0] - 2026-12-18
 
 - #1300 - @schakraborty-do - microvms: add image mounts on create (MDROP-920)
