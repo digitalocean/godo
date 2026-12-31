@@ -138,7 +138,10 @@ jobs:
           fi
 
           git commit -m "[bot] Regenerate Client.V2 from digitalocean/openapi@${TARGET}"
-          git push -u origin "$BRANCH" --force
+          # Refresh remote-tracking tip so --force-with-lease works on re-runs
+          # that update an existing regen branch (bare lease fails with "stale info").
+          git fetch origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" 2>/dev/null || true
+          git push -u origin "HEAD:refs/heads/${BRANCH}" --force-with-lease
 
           TITLE="$(gh pr list --search "$TARGET" --json title --jq '.[0].title // empty' \
             --repo digitalocean/openapi --state merged 2>/dev/null || true)"

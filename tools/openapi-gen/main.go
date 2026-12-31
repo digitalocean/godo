@@ -52,11 +52,12 @@ type components struct {
 }
 
 type pathItem struct {
-	Get    *operation `yaml:"get"`
-	Post   *operation `yaml:"post"`
-	Put    *operation `yaml:"put"`
-	Patch  *operation `yaml:"patch"`
-	Delete *operation `yaml:"delete"`
+	Get        *operation  `yaml:"get"`
+	Post       *operation  `yaml:"post"`
+	Put        *operation  `yaml:"put"`
+	Patch      *operation  `yaml:"patch"`
+	Delete     *operation  `yaml:"delete"`
+	Parameters []parameter `yaml:"parameters"`
 }
 
 type operation struct {
@@ -114,9 +115,10 @@ type pathParam struct {
 }
 
 type headerParam struct {
-	Name   string
-	GoName string
-	GoType string
+	Name     string
+	GoName   string
+	GoType   string
+	Required bool
 }
 
 type queryParam struct {
@@ -170,6 +172,13 @@ type serviceDef struct {
 	Name     string
 	FileBase string
 	Methods  []serviceMethod
+	// Options are unique per-service query option structs (excludes ListOptions).
+	Options []optionsDef
+}
+
+type optionsDef struct {
+	Type   string
+	Params []queryParam // optional query params only
 }
 
 type modelField struct {
@@ -265,11 +274,12 @@ func run(root, cfgPath string) error {
 				if op.o == nil {
 					continue
 				}
-				tag := pickTag(op.o.Tags, wantTags, allTags)
+				merged := mergePathItemParams(item, op.o, &doc)
+				tag := pickTag(merged.Tags, wantTags, allTags)
 				if tag == "" {
 					continue
 				}
-				built, skipReason, err := buildMethods(tag, op.m, strings.TrimPrefix(p, "/"), op.o, &doc, cfg.ModelMap)
+				built, skipReason, err := buildMethods(tag, op.m, strings.TrimPrefix(p, "/"), merged, &doc, cfg.ModelMap)
 				if err != nil {
 					return fmt.Errorf("%s %s: %w", op.m, p, err)
 				}
@@ -294,12 +304,19 @@ func run(root, cfgPath string) error {
 	}
 
 	fmt.Fprintf(os.Stderr, "openapi-gen: %d operations generated, %d skipped\n", len(methods), len(skipped))
+	if len(skipped) > 0 {
+		sort.Strings(skipped)
+		for _, s := range skipped {
+			fmt.Fprintf(os.Stderr, "  skip: %s\n", s)
+		}
+	}
 	if len(methods) == 0 {
 		return fmt.Errorf("no supported operations found")
 	}
 
 	uniquifyMethodNames(methods)
 	services := groupServices(methods)
+	attachServiceOptions(services)
 	outDir := filepath.Join(root, cfg.OutputDir)
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return err
@@ -633,7 +650,8 @@ func applyResponseShape(sm *serviceMethod, shape respShape, modelMap map[string]
 }
 
 func finalizeMethodOptions(sm *serviceMethod) {
-	if len(sm.QueryParams) == 0 {
+	optional := optionalQueryParams(sm.QueryParams)
+	if len(optional) == 0 {
 		if sm.IsList {
 			sm.HasOptions = true
 			sm.OptionsType = "ListOptions"
@@ -641,7 +659,7 @@ func finalizeMethodOptions(sm *serviceMethod) {
 		return
 	}
 	onlyPagination := true
-	for _, q := range sm.QueryParams {
+	for _, q := range optional {
 		switch q.Name {
 		case "page", "per_page", "page_token":
 		default:
@@ -653,15 +671,38 @@ func finalizeMethodOptions(sm *serviceMethod) {
 		sm.OptionsType = "ListOptions"
 		return
 	}
-	// Include MethodName so oneOf/anyOf variants of the same operationId
-	// do not emit duplicate options structs.
-	sm.OptionsType = goIdent(sm.OperationID) + sm.MethodName + "Options"
+	// Key off operationId only so oneOf/anyOf method variants share one options
+	// type and we avoid stutter like VolumesListListOptions.
+	sm.OptionsType = goIdent(sm.OperationID) + "Options"
+}
+
+func optionalQueryParams(params []queryParam) []queryParam {
+	var out []queryParam
+	for _, q := range params {
+		if !q.Required {
+			out = append(out, q)
+		}
+	}
+	return out
+}
+
+func requiredQueryParams(params []queryParam) []queryParam {
+	var out []queryParam
+	for _, q := range params {
+		if q.Required {
+			out = append(out, q)
+		}
+	}
+	return out
 }
 
 func buildFuncParams(sm serviceMethod) string {
 	var parts []string
 	for _, p := range sm.PathParams {
 		parts = append(parts, p.GoName+" "+p.GoType)
+	}
+	for _, q := range requiredQueryParams(sm.QueryParams) {
+		parts = append(parts, q.GoName+" "+q.GoType)
 	}
 	for _, h := range sm.HeaderParams {
 		parts = append(parts, h.GoName+" "+h.GoType)
@@ -673,6 +714,39 @@ func buildFuncParams(sm serviceMethod) string {
 		parts = append(parts, "opt *"+sm.OptionsType)
 	}
 	return strings.Join(parts, ", ")
+}
+
+// mergePathItemParams returns op with path-item-level parameters merged in.
+// Per OpenAPI, an operation parameter with the same name+in overrides the
+// path-item parameter.
+func mergePathItemParams(item pathItem, op *operation, doc *openAPI) *operation {
+	if op == nil || len(item.Parameters) == 0 {
+		return op
+	}
+	cloned := *op
+	type key struct{ name, in string }
+	opKeys := map[key]bool{}
+	for i := range op.Parameters {
+		p, err := resolveParameter(&op.Parameters[i], doc)
+		if err != nil || p == nil || p.Name == "" || p.In == "" {
+			continue
+		}
+		opKeys[key{p.Name, p.In}] = true
+	}
+	merged := make([]parameter, 0, len(item.Parameters)+len(op.Parameters))
+	for i := range item.Parameters {
+		p, err := resolveParameter(&item.Parameters[i], doc)
+		if err != nil || p == nil {
+			continue
+		}
+		if opKeys[key{p.Name, p.In}] {
+			continue
+		}
+		merged = append(merged, item.Parameters[i])
+	}
+	merged = append(merged, op.Parameters...)
+	cloned.Parameters = merged
+	return &cloned
 }
 
 func pathNeedsEscape(params []pathParam) bool {
@@ -756,9 +830,10 @@ func extractHeaderParams(op *operation, doc *openAPI) []headerParam {
 			continue
 		}
 		hp := headerParam{
-			Name:   p.Name,
-			GoName: goArgName(p.Name),
-			GoType: "string",
+			Name:     p.Name,
+			GoName:   goArgName(p.Name),
+			GoType:   "string",
+			Required: p.Required,
 		}
 		if p.Schema != nil {
 			sch := resolveSchema(p.Schema, doc)
@@ -770,6 +845,9 @@ func extractHeaderParams(op *operation, doc *openAPI) []headerParam {
 					hp.GoType = integerGoType(sch)
 				}
 			}
+		}
+		if !hp.Required && isScalarGoType(hp.GoType) && !strings.HasPrefix(hp.GoType, "*") {
+			hp.GoType = "*" + hp.GoType
 		}
 		out = append(out, hp)
 	}
@@ -789,6 +867,11 @@ func extractQueryParams(op *operation, doc *openAPI) []queryParam {
 			GoName:   goIdent(p.Name),
 			GoType:   "string",
 			Required: p.Required,
+		}
+		// Required queries become function args (match path-param style);
+		// optional ones are options-struct fields and must stay exported.
+		if p.Required {
+			qp.GoName = goArgName(p.Name)
 		}
 		if p.Schema != nil {
 			sch := resolveSchema(p.Schema, doc)
@@ -913,10 +996,43 @@ func goArgName(s string) string {
 	if ident == "" {
 		return "id"
 	}
-	// lowerCamelCase
-	r := []rune(ident)
-	r[0] = unicode.ToLower(r[0])
-	return string(r)
+	// Whole-ident initialisms (ID, UUID, …) lowercased fully → id, uuid.
+	if isAllUpperASCII(ident) {
+		ident = strings.ToLower(ident)
+	} else {
+		r := []rune(ident)
+		r[0] = unicode.ToLower(r[0])
+		ident = string(r)
+	}
+	if isGoKeyword(ident) {
+		return ident + "Arg"
+	}
+	return ident
+}
+
+func isAllUpperASCII(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 'A' || c > 'Z' {
+			return false
+		}
+	}
+	return true
+}
+
+func isGoKeyword(s string) bool {
+	switch s {
+	case "break", "case", "chan", "const", "continue", "default", "defer", "else",
+		"fallthrough", "for", "func", "go", "goto", "if", "import", "interface",
+		"map", "package", "range", "return", "select", "struct", "switch", "type",
+		"var":
+		return true
+	default:
+		return false
+	}
 }
 
 func mapModel(modelMap map[string]string, schemaName string) string {
@@ -964,6 +1080,7 @@ func resolveSchema(s *schema, doc *openAPI) *schema {
 	}
 	if len(s.AllOf) > 0 {
 		merged := &schema{Properties: map[string]*schema{}}
+		requiredSet := map[string]bool{}
 		for _, part := range s.AllOf {
 			p := resolveSchema(part, doc)
 			if p == nil {
@@ -975,9 +1092,19 @@ func resolveSchema(s *schema, doc *openAPI) *schema {
 			for k, v := range p.Properties {
 				merged.Properties[k] = v
 			}
+			for _, r := range p.Required {
+				requiredSet[r] = true
+			}
 			if p.Ref != "" && merged.Ref == "" {
 				merged.Ref = p.Ref
 			}
+		}
+		if len(requiredSet) > 0 {
+			merged.Required = make([]string, 0, len(requiredSet))
+			for r := range requiredSet {
+				merged.Required = append(merged.Required, r)
+			}
+			sort.Strings(merged.Required)
 		}
 		return merged
 	}
@@ -999,7 +1126,7 @@ func successResponse(op *operation, doc *openAPI) (response, error) {
 	return response{}, fmt.Errorf("missing 200/201/202 response")
 }
 
-func responseProperties(op *operation, doc *openAPI) (map[string]*schema, error) {
+func responseSchema(op *operation, doc *openAPI) (*schema, error) {
 	resp, err := successResponse(op, doc)
 	if err != nil {
 		return nil, err
@@ -1015,15 +1142,24 @@ func responseProperties(op *operation, doc *openAPI) (map[string]*schema, error)
 	if len(sch.Properties) == 0 && sch.Ref != "" {
 		sch = resolveSchema(sch, doc)
 	}
+	return sch, nil
+}
+
+func responseProperties(op *operation, doc *openAPI) (map[string]*schema, error) {
+	sch, err := responseSchema(op, doc)
+	if err != nil {
+		return nil, err
+	}
 	return sch.Properties, nil
 }
 
 func listResponseShape(op *operation, doc *openAPI) (respShape, error) {
-	props, err := responseProperties(op, doc)
+	sch, err := responseSchema(op, doc)
 	if err != nil {
 		return respShape{}, err
 	}
-	fields := responseRootFields(props, doc)
+	props := sch.Properties
+	fields := responseRootFields(props, sch.Required, doc)
 	if multiKeyResponse(props) {
 		return respShape{MultiKey: true, Fields: fields}, nil
 	}
@@ -1050,11 +1186,12 @@ func listResponseShape(op *operation, doc *openAPI) (respShape, error) {
 }
 
 func objectResponseShape(op *operation, doc *openAPI) (respShape, error) {
-	props, err := responseProperties(op, doc)
+	sch, err := responseSchema(op, doc)
 	if err != nil {
 		return respShape{}, err
 	}
-	fields := responseRootFields(props, doc)
+	props := sch.Properties
+	fields := responseRootFields(props, sch.Required, doc)
 	if multiKeyResponse(props) {
 		return respShape{MultiKey: true, Fields: fields}, nil
 	}
@@ -1106,7 +1243,11 @@ func sortedPropKeys(props map[string]*schema) []string {
 	return keys
 }
 
-func responseRootFields(props map[string]*schema, doc *openAPI) []modelField {
+func responseRootFields(props map[string]*schema, required []string, doc *openAPI) []modelField {
+	req := map[string]bool{}
+	for _, r := range required {
+		req[r] = true
+	}
 	keys := sortedPropKeys(props)
 	fields := make([]modelField, 0, len(keys))
 	var schemas map[string]*schema
@@ -1119,10 +1260,18 @@ func responseRootFields(props map[string]*schema, doc *openAPI) []modelField {
 		if key == "links" || key == "meta" || name == "Links" || name == "Meta" {
 			continue
 		}
+		t := goType(props[key], schemas, name, nil)
+		if !req[key] && isScalarGoType(t) && !strings.HasPrefix(t, "*") && !strings.HasPrefix(t, "[]") {
+			t = "*" + t
+		}
+		tag := fmt.Sprintf(`json:"%s"`, key)
+		if !req[key] {
+			tag = fmt.Sprintf(`json:"%s,omitempty"`, key)
+		}
 		fields = append(fields, modelField{
 			Name: name,
-			Type: goType(props[key], schemas, name, nil),
-			Tag:  fmt.Sprintf(`json:"%s,omitempty"`, key),
+			Type: t,
+			Tag:  tag,
 		})
 	}
 	return fields
@@ -1206,7 +1355,8 @@ func responseShapeVariants(op *operation, doc *openAPI) ([]respShape, error) {
 	if len(branches) > 0 {
 		var out []respShape
 		for _, b := range branches {
-			shape, err := shapeFromProperties(schemaProperties(b, doc), schemas)
+			props, required := schemaProperties(b, doc)
+			shape, err := shapeFromProperties(props, required, schemas)
 			if err != nil {
 				return nil, err
 			}
@@ -1215,36 +1365,36 @@ func responseShapeVariants(op *operation, doc *openAPI) ([]respShape, error) {
 		return out, nil
 	}
 	// Single envelope (or allOf-merged).
-	props, err := responseProperties(op, doc)
+	resolved, err := responseSchema(op, doc)
 	if err != nil {
 		return nil, err
 	}
-	shape, err := shapeFromProperties(props, schemas)
+	shape, err := shapeFromProperties(resolved.Properties, resolved.Required, schemas)
 	if err != nil {
 		return nil, err
 	}
 	return []respShape{shape}, nil
 }
 
-func schemaProperties(s *schema, doc *openAPI) map[string]*schema {
+func schemaProperties(s *schema, doc *openAPI) (props map[string]*schema, required []string) {
 	if s == nil {
-		return nil
+		return nil, nil
 	}
 	resolved := resolveSchema(s, doc)
 	if resolved == nil {
-		return nil
+		return nil, nil
 	}
 	if len(resolved.Properties) > 0 {
-		return resolved.Properties
+		return resolved.Properties, resolved.Required
 	}
-	return nil
+	return nil, nil
 }
 
-func shapeFromProperties(props map[string]*schema, schemas map[string]*schema) (respShape, error) {
+func shapeFromProperties(props map[string]*schema, required []string, schemas map[string]*schema) (respShape, error) {
 	if props == nil {
 		return respShape{}, fmt.Errorf("empty response properties")
 	}
-	fields := rootFieldsFromProps(props, schemas)
+	fields := rootFieldsFromProps(props, required, schemas)
 	if multiKeyResponse(props) {
 		return respShape{MultiKey: true, Fields: fields}, nil
 	}
@@ -1284,21 +1434,8 @@ func shapeFromProperties(props map[string]*schema, schemas map[string]*schema) (
 	return respShape{}, fmt.Errorf("no object/array $ref property in success schema")
 }
 
-func rootFieldsFromProps(props map[string]*schema, schemas map[string]*schema) []modelField {
-	keys := sortedPropKeys(props)
-	fields := make([]modelField, 0, len(keys))
-	for _, key := range keys {
-		name := fieldExportName(key)
-		if key == "links" || key == "meta" || name == "Links" || name == "Meta" {
-			continue
-		}
-		fields = append(fields, modelField{
-			Name: name,
-			Type: goType(props[key], schemas, name, nil),
-			Tag:  fmt.Sprintf(`json:"%s,omitempty"`, key),
-		})
-	}
-	return fields
+func rootFieldsFromProps(props map[string]*schema, required []string, schemas map[string]*schema) []modelField {
+	return responseRootFields(props, required, &openAPI{Components: &components{Schemas: schemas}})
 }
 
 func methodNameFromOperation(operationID, tag string) string {
@@ -1738,9 +1875,34 @@ func goIdent(s string) string {
 		if unicode.IsDigit(rune(p[0])) {
 			p = "N" + p
 		}
-		b.WriteString(strings.ToUpper(p[:1]))
-		if len(p) > 1 {
-			b.WriteString(p[1:])
+		switch strings.ToLower(p) {
+		case "id":
+			b.WriteString("ID")
+		case "uuid":
+			b.WriteString("UUID")
+		case "url":
+			b.WriteString("URL")
+		case "uri":
+			b.WriteString("URI")
+		case "api":
+			b.WriteString("API")
+		case "http":
+			b.WriteString("HTTP")
+		case "json":
+			b.WriteString("JSON")
+		case "ssh":
+			b.WriteString("SSH")
+		case "vpc":
+			b.WriteString("VPC")
+		case "ip":
+			b.WriteString("IP")
+		case "ttl":
+			b.WriteString("TTL")
+		default:
+			b.WriteString(strings.ToUpper(p[:1]))
+			if len(p) > 1 {
+				b.WriteString(p[1:])
+			}
 		}
 	}
 	out := b.String()
@@ -1800,6 +1962,28 @@ func groupServices(methods []serviceMethod) []serviceDef {
 	return out
 }
 
+func attachServiceOptions(services []serviceDef) {
+	for i := range services {
+		seen := map[string]bool{}
+		var opts []optionsDef
+		for _, m := range services[i].Methods {
+			if !m.HasOptions || m.OptionsType == "ListOptions" {
+				continue
+			}
+			if seen[m.OptionsType] {
+				continue
+			}
+			seen[m.OptionsType] = true
+			opts = append(opts, optionsDef{
+				Type:   m.OptionsType,
+				Params: optionalQueryParams(m.QueryParams),
+			})
+		}
+		sort.Slice(opts, func(a, b int) bool { return opts[a].Type < opts[b].Type })
+		services[i].Options = opts
+	}
+}
+
 func writeModels(outDir, pkg string, models []modelDef) error {
 	path := filepath.Join(outDir, "models.gen.go")
 	var buf bytes.Buffer
@@ -1824,7 +2008,7 @@ func writeServices(outDir, pkg, specLabel string, services []serviceDef) error {
 	for _, svc := range services {
 		needsFmt := false
 		needsURL := false
-		needsFmtBool := false
+		needsStrconv := false
 		needsJSON := false
 		for _, m := range svc.Methods {
 			if m.NeedsFmt {
@@ -1834,8 +2018,21 @@ func writeServices(outDir, pkg, specLabel string, services []serviceDef) error {
 				needsURL = true
 			}
 			for _, h := range m.HeaderParams {
-				if h.GoType == "bool" || h.GoType == "int" || strings.HasPrefix(h.GoType, "int") || strings.HasPrefix(h.GoType, "uint") {
-					needsFmtBool = true
+				base := strings.TrimPrefix(h.GoType, "*")
+				switch {
+				case base == "bool":
+					needsStrconv = true
+				case base == "int" || strings.HasPrefix(base, "int") || strings.HasPrefix(base, "uint"):
+					needsFmt = true
+				}
+			}
+			for _, q := range requiredQueryParams(m.QueryParams) {
+				base := strings.TrimPrefix(q.GoType, "*")
+				switch {
+				case base == "bool":
+					needsStrconv = true
+				case base == "int" || strings.HasPrefix(base, "int") || strings.HasPrefix(base, "uint") || base == "float64":
+					needsFmt = true
 				}
 			}
 			for _, f := range m.RootFields {
@@ -1850,9 +2047,9 @@ func writeServices(outDir, pkg, specLabel string, services []serviceDef) error {
 			"Package":      pkg,
 			"Service":      svc,
 			"Spec":         specLabel,
-			"NeedsFmt":     needsFmt || needsFmtBool,
+			"NeedsFmt":     needsFmt,
 			"NeedsURL":     needsURL,
-			"NeedsStrconv": needsFmtBool,
+			"NeedsStrconv": needsStrconv,
 			"NeedsJSON":    needsJSON,
 		}); err != nil {
 			return err
@@ -1918,16 +2115,35 @@ var tmplFuncs = template.FuncMap{
 		return ", " + p
 	},
 	"headerValue": func(h headerParam) string {
-		switch h.GoType {
+		expr := h.GoName
+		base := h.GoType
+		if strings.HasPrefix(base, "*") {
+			expr = "*" + h.GoName
+			base = strings.TrimPrefix(base, "*")
+		}
+		switch base {
 		case "bool":
-			return "strconv.FormatBool(" + h.GoName + ")"
+			return "strconv.FormatBool(" + expr + ")"
 		case "int", "int32", "int64", "uint32", "uint64":
-			return "fmt.Sprintf(\"%d\", " + h.GoName + ")"
+			return "fmt.Sprintf(\"%d\", " + expr + ")"
 		default:
-			return h.GoName
+			return expr
 		}
 	},
-	"ne": func(a, b string) bool { return a != b },
+	"queryValue": func(q queryParam) string {
+		switch strings.TrimPrefix(q.GoType, "*") {
+		case "bool":
+			return "strconv.FormatBool(" + q.GoName + ")"
+		case "int", "int32", "int64", "uint32", "uint64":
+			return "fmt.Sprintf(\"%d\", " + q.GoName + ")"
+		case "float64":
+			return "fmt.Sprintf(\"%g\", " + q.GoName + ")"
+		default:
+			return q.GoName
+		}
+	},
+	"requiredQuery": requiredQueryParams,
+	"ne":            func(a, b string) bool { return a != b },
 }
 
 var modelsTmpl = template.Must(template.New("models").Parse(`// Code generated by tools/openapi-gen from the bundled OpenAPI spec. DO NOT EDIT.
@@ -2003,16 +2219,17 @@ func new{{.Service.Name}}Service(inv Invoker) {{.Service.Name}}Service {
 	return &{{.Service.Name | lower}}ServiceOp{invoker: inv}
 }
 
-{{- range .Service.Methods}}
+{{- range .Service.Options}}
 
-{{- if and .HasOptions (ne .OptionsType "ListOptions")}}
-// {{.OptionsType}} holds query parameters for {{.MethodName}}.
-type {{.OptionsType}} struct {
-{{- range .QueryParams}}
+// {{.Type}} holds optional query parameters.
+type {{.Type}} struct {
+{{- range .Params}}
 	{{.GoName}} {{.GoType}} ` + "`url:\"{{.Name}},omitempty\"`" + `
 {{- end}}
 }
 {{- end}}
+
+{{- range .Service.Methods}}
 
 {{- if .HasRoot}}
 type {{.RootType}} struct {
@@ -2094,8 +2311,19 @@ func init() {
 {{- else}}
 	path := {{.PathExpr}}
 {{- end}}
+	var err error
 {{- if .HasOptions}}
-	path, err := addOptions(path, opt)
+	path, err = addOptions(path, opt)
+	if err != nil {
+		return nil, nil, err
+	}
+{{- end}}
+{{- range requiredQuery .QueryParams}}
+{{- if eq .GoType "[]string"}}
+	path, err = setQueryParamList(path, {{printf "%q" .Name}}, {{.GoName}})
+{{- else}}
+	path, err = setQueryParam(path, {{printf "%q" .Name}}, {{queryValue .}})
+{{- end}}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2109,7 +2337,13 @@ func init() {
 		return nil, nil, err
 	}
 {{- range .HeaderParams}}
+{{- if .Required}}
 	httpReq.Header.Set({{printf "%q" .Name}}, {{headerValue .}})
+{{- else}}
+	if {{.GoName}} != nil {
+		httpReq.Header.Set({{printf "%q" .Name}}, {{headerValue .}})
+	}
+{{- end}}
 {{- end}}
 `))
 	template.Must(serviceTmpl.New("methodSetupDelete").Funcs(tmplFuncs).Parse(`{{- if .NeedsFmt}}
@@ -2117,8 +2351,19 @@ func init() {
 {{- else}}
 	path := {{.PathExpr}}
 {{- end}}
+	var err error
 {{- if .HasOptions}}
-	path, err := addOptions(path, opt)
+	path, err = addOptions(path, opt)
+	if err != nil {
+		return nil, err
+	}
+{{- end}}
+{{- range requiredQuery .QueryParams}}
+{{- if eq .GoType "[]string"}}
+	path, err = setQueryParamList(path, {{printf "%q" .Name}}, {{.GoName}})
+{{- else}}
+	path, err = setQueryParam(path, {{printf "%q" .Name}}, {{queryValue .}})
+{{- end}}
 	if err != nil {
 		return nil, err
 	}
@@ -2132,7 +2377,13 @@ func init() {
 		return nil, err
 	}
 {{- range .HeaderParams}}
+{{- if .Required}}
 	httpReq.Header.Set({{printf "%q" .Name}}, {{headerValue .}})
+{{- else}}
+	if {{.GoName}} != nil {
+		httpReq.Header.Set({{printf "%q" .Name}}, {{headerValue .}})
+	}
+{{- end}}
 {{- end}}
 `))
 }

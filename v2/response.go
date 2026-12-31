@@ -35,6 +35,8 @@ type Rate struct {
 // Meta describes generic information about a response.
 type Meta struct {
 	Total int `json:"total"`
+	Page  int `json:"page,omitempty"`
+	Pages int `json:"pages,omitempty"`
 }
 
 // Links manages links returned with a list response.
@@ -156,4 +158,31 @@ func addOptions(s string, opt interface{}) (string, error) {
 	}
 	origURL.RawQuery = origValues.Encode()
 	return origURL.String(), nil
+}
+
+// setQueryParam adds or replaces a single query parameter on a relative URL path.
+func setQueryParam(path, key, value string) (string, error) {
+	u, err := url.Parse(path)
+	if err != nil {
+		return path, err
+	}
+	q := u.Query()
+	q.Set(key, value)
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+
+// setQueryParamList adds or replaces a repeated query parameter on a relative URL path.
+func setQueryParamList(path, key string, values []string) (string, error) {
+	u, err := url.Parse(path)
+	if err != nil {
+		return path, err
+	}
+	q := u.Query()
+	q.Del(key)
+	for _, v := range values {
+		q.Add(key, v)
+	}
+	u.RawQuery = q.Encode()
+	return u.String(), nil
 }

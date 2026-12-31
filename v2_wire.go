@@ -60,7 +60,7 @@ func convertV2Meta(in *Meta) *v2.Meta {
 	if in == nil {
 		return nil
 	}
-	return &v2.Meta{Total: in.Total}
+	return &v2.Meta{Total: in.Total, Page: in.Page, Pages: in.Pages}
 }
 
 func newV2Client(c *Client) *v2.Client {

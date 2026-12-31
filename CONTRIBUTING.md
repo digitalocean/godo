@@ -16,20 +16,18 @@ Once you are ready to open a PR, please keep the following guidelines in mind:
 ## Client.V2 OpenAPI regeneration
 
 `Client.V2` is generated from [digitalocean/openapi](https://github.com/digitalocean/openapi).
+It is additive and experimental. Today it covers the main `api.digitalocean.com`
+surface; hosts that need a different base URL (serverless/batch/agent inference)
+stay on the hand-written client until Invoker multi-host support lands.
 
-**Automated (preferred):** when OpenAPI merges to `main`, a bot workflow regenerates
-`v2/*.gen.go` and opens a godo PR. You do **not** need to run `make generate` for
-routine API updates.
+**Regen workflow (godo):** [`.github/workflows/v2-client-gen.yml`](.github/workflows/v2-client-gen.yml)
+downloads the published bundled spec, regenerates `v2/*.gen.go`, and opens a PR.
+Trigger it manually via Actions → "V2 Client Generation", or from openapi once
+`.github/workflows/trigger-godo-client-gen.yml` is merged there (same pattern as
+pydo/dots; needs `WORKFLOW_TRIGGER_TOKEN` that can dispatch workflows on godo).
 
-1. In **godo**, workflow [`.github/workflows/v2-client-gen.yml`](.github/workflows/v2-client-gen.yml)
-   downloads the published bundled spec, runs the generator, and opens a PR.
-2. In **openapi**, merge
-   `.github/workflows/trigger-godo-client-gen.yml`
-   (same pattern as the pydo/dots triggers). It reuses secret
-   `WORKFLOW_TRIGGER_TOKEN` (ensure the PAT can also dispatch workflows on
-   `digitalocean/godo`).
-3. godo secret `WORKFLOW_TOKEN` — PAT with `repo` scope. The workflow uses it to
-   push the regen branch and open the pull request.
+godo secret `WORKFLOW_TOKEN` — PAT with `repo` scope used to push the regen
+branch and open the pull request.
 
 **Manual / local:**
 
@@ -42,7 +40,8 @@ SPEC_FILE=/path/to/DigitalOcean-public.v2.yaml make generate
 ```
 
 Pin file: `DO_OPENAPI_COMMIT_SHA.txt` records which OpenAPI commit the checked-in
-`v2/*.gen.go` files came from.
+`v2/*.gen.go` files came from. Until the first regen PR lands, the pin may be
+`0000000` and `v2/client.go` is a stub.
 
 ## Running tests
 

@@ -49,12 +49,30 @@ fi
 echo "    wrote $BUNDLED ($(wc -c < "$BUNDLED") bytes)"
 
 echo "==> generating package v2 from full bundled spec"
-# Remove hand-written stub so generated client.gen.go owns Client/New.
-rm -f v2/client.go
+# Keep (or restore) the hand-written stub until generate succeeds so a failed
+# run still leaves package v2 compiling. The generator clears *.gen.go first.
+if [[ ! -f v2/client.go ]]; then
+  printf '%s\n' \
+    'package v2' \
+    '' \
+    '// Client is the OpenAPI-generated API surface.' \
+    '// Populate with: make generate' \
+    'type Client struct{}' \
+    '' \
+    '// New returns a v2 Client backed by inv.' \
+    'func New(inv Invoker) *Client {' \
+    '	_ = inv' \
+    '	return &Client{}' \
+    '}' \
+    > v2/client.go
+fi
 (
   cd tools/openapi-gen
   go run . -root "$ROOT_DIR" -config v2/gen/godo-gen.yaml
 )
+
+# Generated client.gen.go now owns Client/New; drop the stub.
+rm -f v2/client.go
 
 gofmt -w v2/*.gen.go
 echo "==> done"
