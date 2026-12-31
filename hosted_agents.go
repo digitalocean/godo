@@ -310,6 +310,11 @@ const (
 	// Deprecated: Use HostedAgentSessionPauseReasonZeroBalance. Servers now return
 	// "zero_balance"; this constant is kept for backward compatibility with older API responses.
 	HostedAgentSessionPauseReasonLowBalance HostedAgentSessionPauseReason = "low_balance"
+	// HostedAgentSessionPauseReasonLowCreditBalance is an advisory pause applied
+	// when the team's credit balance runs low. Nothing is refused: a new input or
+	// approval resumes the session. It is unrelated to the deprecated
+	// HostedAgentSessionPauseReasonLowBalance, an old name for zero_balance.
+	HostedAgentSessionPauseReasonLowCreditBalance HostedAgentSessionPauseReason = "low_credit_balance"
 	// HostedAgentSessionPauseReasonTrigger is a pause recorded after a reuse
 	// trigger firing, rather than one the customer requested.
 	HostedAgentSessionPauseReasonTrigger HostedAgentSessionPauseReason = "trigger"
