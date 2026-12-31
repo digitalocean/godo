@@ -829,6 +829,45 @@ func TestDatabases_Create(t *testing.T) {
 	}
 }`,
 		},
+		{
+			title: "create with mysql_replication_type",
+			createRequest: &DatabaseCreateRequest{
+				Name:                 "advanced-mysql-async",
+				EngineSlug:           "advanced_mysql",
+				Version:              "8",
+				Region:               "nyc3",
+				SizeSlug:             "db-s-2vcpu-4gb",
+				NumNodes:             2,
+				MySQLReplicationType: "async",
+			},
+			want: &Database{
+				ID:                   "8d91899c-0739-4a1a-acc5-deadbeefbb8f",
+				Name:                 "advanced-mysql-async",
+				EngineSlug:           "advanced_mysql",
+				VersionSlug:          "8",
+				NumNodes:             2,
+				RegionSlug:           "nyc3",
+				Status:               "creating",
+				CreatedAt:            time.Date(2019, 2, 26, 6, 12, 39, 0, time.UTC),
+				SizeSlug:             "db-s-2vcpu-4gb",
+				MySQLReplicationType: "async",
+			},
+			body: `
+{
+	"database": {
+		"id": "8d91899c-0739-4a1a-acc5-deadbeefbb8f",
+		"name": "advanced-mysql-async",
+		"engine": "advanced_mysql",
+		"version": "8",
+		"num_nodes": 2,
+		"region": "nyc3",
+		"status": "creating",
+		"created_at": "2019-02-26T06:12:39Z",
+		"size": "db-s-2vcpu-4gb",
+		"mysql_replication_type": "async"
+	}
+}`,
+		},
 	}
 
 	for _, tt := range tests {
@@ -853,6 +892,56 @@ func TestDatabases_Create(t *testing.T) {
 			require.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestDatabases_CreateMySQLReplicationTypeJSONOmitEmpty(t *testing.T) {
+	t.Run("omitted when empty", func(t *testing.T) {
+		setup()
+		defer teardown()
+
+		mux.HandleFunc("/v2/databases", func(w http.ResponseWriter, r *http.Request) {
+			var raw map[string]any
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&raw))
+			_, exists := raw["mysql_replication_type"]
+			require.False(t, exists, "mysql_replication_type should be omitted when empty")
+			fmt.Fprint(w, `{"database":{"id":"db-1","engine":"advanced_mysql"}}`)
+		})
+
+		got, _, err := client.Databases.Create(ctx, &DatabaseCreateRequest{
+			Name:       "default-repl",
+			EngineSlug: "advanced_mysql",
+			Version:    "8",
+			Region:     "nyc3",
+			SizeSlug:   "db-s-2vcpu-4gb",
+			NumNodes:   1,
+		})
+		require.NoError(t, err)
+		require.Empty(t, got.MySQLReplicationType)
+	})
+
+	t.Run("sent when set", func(t *testing.T) {
+		setup()
+		defer teardown()
+
+		mux.HandleFunc("/v2/databases", func(w http.ResponseWriter, r *http.Request) {
+			var raw map[string]any
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&raw))
+			require.Equal(t, "group-replication", raw["mysql_replication_type"])
+			fmt.Fprint(w, `{"database":{"id":"db-2","engine":"advanced_mysql","mysql_replication_type":"group-replication"}}`)
+		})
+
+		got, _, err := client.Databases.Create(ctx, &DatabaseCreateRequest{
+			Name:                 "gr-repl",
+			EngineSlug:           "advanced_mysql",
+			Version:              "8",
+			Region:               "nyc3",
+			SizeSlug:             "db-s-2vcpu-4gb",
+			NumNodes:             3,
+			MySQLReplicationType: "group-replication",
+		})
+		require.NoError(t, err)
+		require.Equal(t, "group-replication", got.MySQLReplicationType)
+	})
 }
 
 func TestDatabases_Delete(t *testing.T) {
