@@ -156,7 +156,7 @@ func TestSnapshots_ListSnapshotsMultiplePages(t *testing.T) {
 
 	mux.HandleFunc("/v2/snapshots", func(w http.ResponseWriter, r *http.Request) {
 		testMethod(t, r, http.MethodGet)
-		fmt.Fprint(w, `{"snapshots": [{"id":"1"},{"id":"2"}], "links":{"pages":{"next":"http://example.com/v2/snapshots/?page=2"}}}`)
+		fmt.Fprint(w, `{"snapshots": [{"id":"1"},{"id":"2"}], "meta":{"total":5}, "links":{"pages":{"next":"http://example.com/v2/snapshots/?page=2"}}}`)
 	})
 
 	ctx := context.Background()
@@ -165,6 +165,9 @@ func TestSnapshots_ListSnapshotsMultiplePages(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkCurrentPage(t, resp, 1)
+	if resp.Meta == nil || resp.Meta.Total != 5 {
+		t.Errorf("Snapshots.List returned meta %+v, want total 5", resp.Meta)
+	}
 }
 
 func TestSnapshots_RetrievePageByNumber(t *testing.T) {
