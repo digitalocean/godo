@@ -338,6 +338,18 @@ func TestHostedAgentSession_DecodesTriggerPauseReason(t *testing.T) {
 	assert.Equal(t, HostedAgentSessionPauseReasonTrigger, session.PauseReason)
 }
 
+func TestHostedAgentSession_DecodesLowCreditBalancePauseReason(t *testing.T) {
+	const sessionJSON = `{
+		"session_id": "sess-low-credit",
+		"status": "SESSION_STATUS_PAUSED",
+		"pause_reason": "low_credit_balance"
+	}`
+
+	var session HostedAgentSession
+	require.NoError(t, json.Unmarshal([]byte(sessionJSON), &session))
+	assert.Equal(t, HostedAgentSessionPauseReasonLowCreditBalance, session.PauseReason)
+}
+
 // The API reserves the right to add reasons, so a value this client has no
 // constant for still has to survive decoding intact.
 func TestHostedAgentSession_KeepsUnknownPauseReasonVerbatim(t *testing.T) {
